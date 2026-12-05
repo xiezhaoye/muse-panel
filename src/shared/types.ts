@@ -17,6 +17,7 @@ export interface Account {
   sleeping?: boolean // 手动休眠：不创建 webview
   usage: Usage
   manualUsage: string // 手填兜底
+  resetDate?: string // 手填的重置日期 "YYYY-MM-DD"
   resetTime?: string // 手填的重置时刻 "HH:MM"（页面上抓不到时间，只抓得到日期）
 }
 
@@ -116,11 +117,60 @@ export const DEFAULT_RULES: Rules = {
   ]
 }
 
-// 重置提示：日期用抓到的 resetText（如 "10月17日"），时刻用手填的 resetTime → "10月17日14点30分重置"
-export function resetLabel(resetText: string | null, resetTime?: string): string | null {
+// 重置提示：若手填了 resetDate（YYYY-MM-DD），按 7 天为周期固定 resetTime（默认 00:00）推算下一次重置时间并倒推剩余时间；
+// 否则沿用抓到的 resetText（如 "10月17日"）+ 手填的 resetTime → "10月17日14点30分重置"
+function nextWeeklyReset(resetDate: string, resetTime?: string, now = Date.now()): Date | null {
+  const dm = resetDate.match(/^(\d{4})-(\d{2})-(\d{2})$/)
+  if (!dm) return null
+  const tm = resetTime?.match(/^(\d{1,2}):(\d{2})$/)
+  const h = tm ? Number(tm[1]) : 0
+  const min = tm ? Number(tm[2]) : 0
+  const target = new Date(Number(dm[1]), Number(dm[2]) - 1, Number(dm[3]), h, min, 0, 0)
+  if (target.getTime() <= now) {
+    const weeks = Math.floor((now - target.getTime()) / (7 * 86_400_000)) + 1
+    target.setDate(target.getDate() + weeks * 7)
+    while (target.getTime() <= now) target.setDate(target.getDate() + 7)
+    target.setHours(h, min, 0, 0)
+  }
+  return target
+}
+
+export function resetLabel(
+  resetText: string | null,
+  resetTime?: string,
+  resetDate?: string,
+  now = Date.now()
+): string | null {
+  if (resetDate) {
+    const target = nextWeeklyReset(resetDate, resetTime, now)
+    if (target) {
+      const diffMs = target.getTime() - now
+      const totalMin = Math.floor(diffMs / 60_000)
+      const days = Math.floor(totalMin / 1440)
+      const hours = Math.floor((totalMin % 1440) / 60)
+      const mins = totalMin % 60
+      if (days > 0) return hours > 0 ? `${days}天${hours}小时后重置` : `${days}天后重置`
+      if (hours > 0) return mins > 0 ? `${hours}小时${mins}分后重置` : `${hours}小时后重置`
+      return mins > 0 ? `${mins}分后重置` : '即将重置'
+    }
+  }
+  const tm = resetTime?.match(/^(\d{1,2}):(\d{2})$/)
   if (!resetText) return null
-  const m = resetTime?.match(/^(\d{1,2}):(\d{2})$/)
-  return m ? `${resetText}${Number(m[1])}点${m[2]}分重置` : `${resetText}重置`
+  return tm ? `${resetText}${Number(tm[1])}点${tm[2]}分重置` : `${resetText}重置`
+}
+
+export function resetExactLabel(resetText: string | null, resetTime?: string, resetDate?: string, now = Date.now()): string | null {
+  if (resetDate) {
+    const target = nextWeeklyReset(resetDate, resetTime, now)
+    if (target) {
+      const tm = resetTime?.match(/^(\d{1,2}):(\d{2})$/)
+      const d = `${target.getMonth() + 1}月${target.getDate()}日`
+      return tm ? `${d}${Number(tm[1])}点${tm[2]}分重置` : `${d}重置`
+    }
+  }
+  const tm = resetTime?.match(/^(\d{1,2}):(\d{2})$/)
+  if (!resetText) return null
+  return tm ? `${resetText}${Number(tm[1])}点${tm[2]}分重置` : `${resetText}重置`
 }
 
 export function emptyUsage(): Usage {

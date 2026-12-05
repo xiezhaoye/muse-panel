@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, session, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, session, shell } from 'electron'
 import { join } from 'node:path'
 import {
   configPath,
@@ -10,7 +10,7 @@ import {
   setConfig,
   updateConfig
 } from './config'
-import { initUsageQueue, refreshUsage, usageQueueState } from './usage'
+import { initUsageQueue, refreshUsage, startUsageAutoRefresh, stopUsageAutoRefresh, usageQueueState } from './usage'
 import { checkForUpdates, initUpdater, installUpdate, pendingUpdateVersion } from './updater'
 import type { AppConfig } from '../shared/types'
 
@@ -163,6 +163,12 @@ function registerIpc(): void {
 }
 
 app.whenReady().then(() => {
+  // 开发模式下 Dock 会显示 Electron 默认图标，手动换成应用图标（打包后由 .icns 决定）
+  if (process.platform === 'darwin' && !app.isPackaged) {
+    const iconPath = join(__dirname, '../../resources/icon-1024.png')
+    const icon = nativeImage.createFromPath(iconPath)
+    if (!icon.isEmpty()) app.dock?.setIcon(icon)
+  }
   // 账号页面里用不上拼写检查，关掉省一点内存和 CPU
   app.on('session-created', (ses) => ses.setSpellCheckerEnabled(false))
   const cfg = loadConfig()
@@ -172,8 +178,9 @@ app.whenReady().then(() => {
   // 不在启动时自动检查更新，只有用户点「检查更新…」才查
 
   onConfigChange((c) => send('config:changed', c))
-  // 额度只在用户点刷新时读取（串行队列），不做启动时或定时的抓取
+  // 串行队列 + 每天 5:00–22:00 每小时自动刷新
   initUsageQueue((id, state) => send('usage:state', id, state))
+  startUsageAutoRefresh()
 
 
   app.on('activate', () => {
@@ -182,6 +189,7 @@ app.whenReady().then(() => {
 })
 
 app.on('before-quit', () => {
+  stopUsageAutoRefresh()
   flushConfig()
 })
 

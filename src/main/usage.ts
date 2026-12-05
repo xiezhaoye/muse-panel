@@ -5,8 +5,7 @@ import { getConfig, updateConfig } from './config'
 import type { Rules, Usage } from '../shared/types'
 
 // 额度在 muse.ai 的 设置 → 使用情况 里，没有可直接调用的接口（数据走加密长连接）。
-// 只在用户手动刷新时读取：开一个同 partition 的离屏窗口（宽屏布局，带同一登录态），
-// 打开设置读进度条，然后销毁。不碰用户正在看的页面，也不做任何定时抓取。
+// 开一个同 partition 的离屏窗口（宽屏布局，带同一登录态），打开设置读进度条，然后销毁，不碰用户正在看的页面。
 //
 // 所有刷新请求进同一个队列，同一时间只跑 1 个：一次约 7 秒、内存峰值约 250MB，
 // 串行可以避免多个账号同时刷新时瞬间占用 1GB 内存、占满 CPU。
@@ -23,6 +22,54 @@ const pending = new Map<string, Promise<RefreshResult>>()
 const resolvers = new Map<string, (r: RefreshResult) => void>()
 let runningId: string | null = null
 let onState: (id: string, state: UsageJobState) => void = () => {}
+let autoTimer: ReturnType<typeof setInterval> | null = null
+let lastAutoHourKey = ''
+
+function hourKey(d: Date): string {
+  return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}-${d.getHours()}`
+}
+
+/** 串行刷新所有未休眠的账号 */
+export function refreshAllAccounts(): void {
+  const cfg = getConfig()
+  const seen = new Set<string>()
+  const ids: string[] = []
+  for (const tab of cfg.tabs) {
+    for (const id of tab.accountIds) {
+      if (!seen.has(id) && cfg.accounts[id] && !cfg.accounts[id].sleeping) {
+        seen.add(id)
+        ids.push(id)
+      }
+    }
+  }
+  for (const id of Object.keys(cfg.accounts)) {
+    if (!seen.has(id) && !cfg.accounts[id].sleeping) ids.push(id)
+  }
+  for (const id of ids) void refreshUsage(id)
+}
+
+/** 每天 5:00–22:00 每小时自动串行刷新一次，其余时间不刷新 */
+export function startUsageAutoRefresh(): () => void {
+  stopUsageAutoRefresh()
+  lastAutoHourKey = hourKey(new Date())
+  autoTimer = setInterval(() => {
+    const now = new Date()
+    const h = now.getHours()
+    if (h < 5 || h > 22) return
+    const key = hourKey(now)
+    if (key === lastAutoHourKey) return
+    lastAutoHourKey = key
+    refreshAllAccounts()
+  }, 30_000)
+  return stopUsageAutoRefresh
+}
+
+export function stopUsageAutoRefresh(): void {
+  if (autoTimer) {
+    clearInterval(autoTimer)
+    autoTimer = null
+  }
+}
 
 export function initUsageQueue(cb: (id: string, state: UsageJobState) => void): void {
   onState = cb
@@ -96,14 +143,17 @@ function scrapeScript(r: Rules['usage']): string {
 }
 
 export function parseUsage(raw: string, bars: number[] = []): Pick<Usage, 'weeklyPercent' | 'extraPercent' | 'resetText' | 'extraText'> {
-  const pcts = [...raw.matchAll(/已使用\s*(\d+(?:\.\d+)?)\s*%/g)].map((m) => Number(m[1]))
-  const reset = raw.match(/将在\s*(.+?)\s*重置/)
+  const pcts = [...raw.matchAll(/(?:已使用|已用)\s*(\d+(?:\.\d+)?)\s*%/g)].map((m) => Number(m[1]))
+  const reset =
+    raw.match(/将在\s*(.+?)\s*重置/) ??
+    raw.match(/重置时间[：:]\s*(.+?)(?=\s*(?:已使用|已用|\d+(?:\.\d+)?%|$))/) ??
+    raw.match(/resets?\s+(?:on\s+|at\s+)?(.+?)(?=\s*(?:used|\d+(?:\.\d+)?%|$))/i)
   const extra = raw.match(/剩余\s*([^）)]+)/)
   const num = (v: number | undefined): number | null => (v != null && Number.isFinite(v) ? v : null)
   return {
     weeklyPercent: num(bars[0]) ?? num(pcts[0]),
     extraPercent: num(bars[1]) ?? num(pcts[1]),
-    resetText: reset ? reset[1] : null,
+    resetText: reset ? reset[1].trim() : null,
     extraText: extra ? extra[1].trim() : null
   }
 }

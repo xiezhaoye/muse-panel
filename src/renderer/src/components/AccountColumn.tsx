@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useSortable } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
-import { resetLabel, type Account, type AccountStatus, type Rules } from '../../../shared/types'
+import { resetExactLabel, resetLabel, type Account, type AccountStatus, type Rules } from '../../../shared/types'
 import { registry, WebviewEl } from '../webviewRegistry'
 import { IconClock, IconGear, IconGrip, IconMoon, IconPencil, IconRefresh, IconTrash, IconWork } from './icons'
 
@@ -31,10 +31,18 @@ function WeeklyUsage(p: {
   flash: UsageFlash | null
   onRefresh: () => void
 }): React.JSX.Element {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    if (!p.a.resetDate) return
+    setNow(Date.now())
+    const t = setInterval(() => setNow(Date.now()), 30_000)
+    return () => clearInterval(t)
+  }, [p.a.resetDate, p.a.resetTime])
   const u = p.a.usage
-  const reset = resetLabel(u.resetText, p.a.resetTime)
+  const reset = resetLabel(u.resetText, p.a.resetTime, p.a.resetDate, now)
+  const exact = resetExactLabel(u.resetText, p.a.resetTime, p.a.resetDate, now)
   const used = u.weeklyPercent == null ? null : Math.max(0, Math.min(100, u.weeklyPercent))
-  const tip = [reset ?? '', u.updatedAt ? `更新于 ${new Date(u.updatedAt).toLocaleString('zh-CN')}` : '']
+  const tip = [exact ?? '', u.updatedAt ? `更新于 ${new Date(u.updatedAt).toLocaleString('zh-CN')}` : '']
     .filter(Boolean)
     .join('，')
   const busy = !!p.state
@@ -151,7 +159,7 @@ export function AccountColumn(p: Props): React.JSX.Element {
     ? { order: p.order, transform: CSS.Translate.toString(sortable.transform), transition: sortable.transition }
     : {}
 
-  const extra = a.usage.extraText ? a.usage.extraText.replace(/个词元$/, ' 词元') : null
+  const extra = a.usage.extraText ? a.usage.extraText.replace(/个(词元|口令)$/, ' $1') : null
 
   const confirmSleep = async (): Promise<void> => {
     setMenuOpen(false)
@@ -231,7 +239,23 @@ export function AccountColumn(p: Props): React.JSX.Element {
               <span className="mi-main">刷新</span>
               <span className="mi-note">重新加载这一列</span>
             </button>
-            <label className="menu-field" title="页面上只抓得到重置日期，时刻需要手填；留空则只显示日期">
+            <label className="menu-field" title="设置重置日期后将按日期时间倒推显示剩余时间；留空则沿用抓取到的日期">
+              <span className="mi-icon"><IconClock size={17} /></span>
+              <span className="mi-main">重置日期</span>
+              <input
+                type="date"
+                key={a.resetDate ?? ''}
+                defaultValue={a.resetDate ?? ''}
+                onBlur={(e) => {
+                  const v = e.target.value
+                  if (v !== (a.resetDate ?? '')) p.onChange((x) => (v ? (x.resetDate = v) : delete x.resetDate))
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
+                }}
+              />
+            </label>
+            <label className="menu-field" title="配合重置日期倒推显示；若未设日期则与抓取到的日期拼接">
               <span className="mi-icon"><IconClock size={17} /></span>
               <span className="mi-main">重置时间</span>
               <input

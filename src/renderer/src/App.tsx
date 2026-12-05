@@ -134,7 +134,7 @@ export function App(): React.JSX.Element {
     const { usage: after, error } = await window.panel.refreshUsage(id)
     let flash: UsageFlash
     if (error || !after) flash = { kind: 'error', text: `刷新失败：${error ?? '读取失败'}` }
-    else if (before?.weeklyPercent === after.weeklyPercent && before?.extraText === after.extraText) flash = { kind: 'same', text: '已是最新' }
+    else if (before?.weeklyPercent === after.weeklyPercent && before?.extraText === after.extraText && before?.resetText === after.resetText) flash = { kind: 'same', text: '已是最新' }
     else {
       const from = before?.weeklyPercent
       flash = { kind: 'ok', text: from != null && after.weeklyPercent != null ? `已更新 ${from}% → ${after.weeklyPercent}%` : '已更新' }
@@ -543,7 +543,7 @@ export function App(): React.JSX.Element {
             <div className="drag-card-name">{dragged.name}</div>
             <div className="drag-card-sub">
               {dragged.usage.weeklyPercent != null ? `每周额度 ${dragged.usage.weeklyPercent}% 已用` : '额度未知'}
-              {resetLabel(dragged.usage.resetText, dragged.resetTime) && ` · ${resetLabel(dragged.usage.resetText, dragged.resetTime)}`}
+              {resetLabel(dragged.usage.resetText, dragged.resetTime, dragged.resetDate) && ` · ${resetLabel(dragged.usage.resetText, dragged.resetTime, dragged.resetDate)}`}
             </div>
           </div>
         )}
