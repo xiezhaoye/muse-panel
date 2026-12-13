@@ -225,3 +225,21 @@ body.dnd-active .webview-holder { pointer-events: none; } /* 拖拽时 webview �
 .settings-bar { height: 3px; border-radius: 2px; background: var(--line); overflow: hidden; }
 .settings-bar-fill { height: 100%; background: var(--accent); transition: width 120ms linear; }
 .settings-error { color: var(--danger); font-size: 12px; }
+
+/* 设置：分段选择（后台保留页面数） */
+.settings-seg { margin-left: auto; display: flex; gap: 2px; padding: 2px; border-radius: 8px; background: var(--bg); border: 1px solid var(--line); }
+.settings-seg-btn {
+  border: 0; background: none; color: var(--muted); font: inherit; font-size: 12px;
+  padding: 2px 8px; border-radius: 6px; font-variant-numeric: tabular-nums;
+}
+.settings-seg-btn:hover { color: var(--text); }
+.settings-seg-btn.on { background: var(--panel); color: var(--text); box-shadow: 0 1px 2px rgba(0,0,0,.12); }
+.settings-hint { color: var(--muted); font-size: 11.5px; line-height: 1.5; margin-top: -6px; }
+
+/* 数据已过期：用相对时间顶替重置日期 */
+.weekly-line .reset.stale { color: var(--muted); opacity: .85; font-style: italic; }
+/* 页面重新加载时盖在上面的上一张截图 */
+.webview-holder .snapshot {
+  position: absolute; inset: 0; z-index: 1; width: 100%; height: 100%;
+  object-fit: cover; object-position: top center; pointer-events: none; background: var(--panel);
+}

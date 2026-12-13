@@ -43,11 +43,16 @@
       "out/**/*",
       "package.json"
     ],
+    "electronLanguages": [
+      "zh_CN",
+      "en"
+    ],
     "mac": {
       "target": [
         "dmg",
         "zip"
       ],
+      "icon": "resources/icon.icns",
       "category": "public.app-category.productivity",
       "identity": null,
       "artifactName": "MusePanel_${version}_arm64.${ext}"

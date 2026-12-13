@@ -1,11 +1,21 @@
 import { useEffect, useRef, useState } from 'react'
 import { useSortable } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
-import { resetLabel, type Account, type AccountStatus, type Rules } from '../../../shared/types'
+import {
+  relativeTime,
+  resetExactLabel,
+  resetLabel,
+  usageIsStale,
+  type Account,
+  type AccountStatus,
+  type Rules
+} from '../../../shared/types'
 import { registry, WebviewEl } from '../webviewRegistry'
 import { IconClock, IconGear, IconGrip, IconMoon, IconPencil, IconRefresh, IconTrash, IconWork } from './icons'
 
 interface Props {
+  /** 页面被卸载前留下的截图，重新加载时先顶上，避免白屏 */
+  snapshot?: string | null
   account: Account
   status: AccountStatus | null
   visible: boolean
@@ -30,11 +40,26 @@ function WeeklyUsage(p: {
   state: 'queued' | 'running' | undefined
   flash: UsageFlash | null
   onRefresh: () => void
+  intervalMin: number
 }): React.JSX.Element {
+  // 每 30 秒刷新一次「多久前」，用于「3 小时前更新」这类提示和数据陈旧判断
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    setNow(Date.now())
+    const t = setInterval(() => setNow(Date.now()), 30_000)
+    return () => clearInterval(t)
+  }, [p.a.resetDate, p.a.resetTime])
   const u = p.a.usage
-  const reset = resetLabel(u.resetText, p.a.resetTime)
+  const reset = resetLabel(u.resetText, p.a.resetTime, p.a.resetDate, now)
+  const exact = resetExactLabel(u.resetText, p.a.resetTime, p.a.resetDate, now)
   const used = u.weeklyPercent == null ? null : Math.max(0, Math.min(100, u.weeklyPercent))
-  const tip = [reset ?? '', u.updatedAt ? `更新于 ${new Date(u.updatedAt).toLocaleString('zh-CN')}` : '']
+  const stale = usageIsStale(u, p.intervalMin, now)
+  const ago = relativeTime(u.updatedAt, now)
+  const tip = [
+    exact ?? '',
+    u.updatedAt ? `更新于 ${new Date(u.updatedAt).toLocaleString('zh-CN')}` : '',
+    stale ? '数据已过期，建议刷新' : ''
+  ]
     .filter(Boolean)
     .join('，')
   const busy = !!p.state
@@ -62,8 +87,10 @@ function WeeklyUsage(p: {
           <span className="reset">排队中…</span>
         ) : p.flash ? (
           <span className={`reset flash ${p.flash.kind}`}>{p.flash.text}</span>
+        ) : stale ? (
+          <span className="reset stale" title={tip}>{`${ago ?? ''}更新`}</span>
         ) : (
-          reset && <span className="reset">{reset}</span>
+          reset && <span className="reset" title={tip}>{reset}</span>
         )}
       </div>
       {used != null && (
@@ -79,6 +106,8 @@ export function AccountColumn(p: Props): React.JSX.Element {
   const { account: a, status: s } = p
   const holder = useRef<HTMLDivElement>(null)
   const [menuOpen, setMenuOpen] = useState(false)
+  // 页面还没 dom-ready 时先显示上次的截图
+  const [loaded, setLoaded] = useState(false)
   const menuRef = useRef<HTMLDivElement>(null)
   // 下拉菜单：点菜单外、按 Esc、或焦点进到网页（点了 webview）时收起
   useEffect(() => {
@@ -112,6 +141,14 @@ export function AccountColumn(p: Props): React.JSX.Element {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [JSON.stringify(p.rules), a.id])
 
+  // 可见性同步给页面：隐藏的列把轮询降到 20 秒一次（省 CPU），切回来立刻补一次
+  const visibleRef = useRef(p.visible)
+  useEffect(() => {
+    visibleRef.current = p.visible
+    const e = registry.get(a.id)
+    if (e?.ready) e.el.send('muse:visibility', p.visible)
+  }, [p.visible, a.id])
+
 
   // webview 只创建一次，之后不随排序/切组移动 DOM（移动会导致页面重载）
   useEffect(() => {
@@ -127,21 +164,40 @@ export function AccountColumn(p: Props): React.JSX.Element {
       if (channel === 'muse:ready') {
         registry.setReady(a.id, true)
         wv.send('muse:rules', rulesRef.current)
+        wv.send('muse:visibility', visibleRef.current)
       } else if (channel === 'muse:status') registry.setStatus(a.id, args[0] as AccountStatus)
       else if (channel === 'muse:injected') registry.resolveInjected(args[0] as { id: string; ok: boolean; error?: string })
+      else if (channel === 'muse:usage') registry.resolveUsage(args[0] as { id: string; raw?: string; bars?: number[]; error?: string })
     }
     const onDomReady = (): void => {
       registry.setReady(a.id, true)
       wv.send('muse:rules', rulesRef.current)
+      setLoaded(true)
     }
-    const onStart = (): void => registry.setReady(a.id, false)
+    const onStart = (): void => {
+      registry.setReady(a.id, false)
+      setLoaded(false)
+    }
     wv.addEventListener('ipc-message', onIpc)
     wv.addEventListener('dom-ready', onDomReady)
     wv.addEventListener('did-start-navigation', onStart as EventListener)
     registry.register(a.id, wv)
     holder.current.appendChild(wv)
+    // 兜底：8 秒还没 dom-ready 也把截图撤掉，避免一直盖着真实页面
+    const snapshotTimer = setTimeout(() => setLoaded(true), 8000)
+    // 把 webContentsId 报给主进程，开发模式的内存表才能认出这是哪个账号
+    wv.addEventListener('dom-ready', () => {
+      try {
+        window.panel.reportWebContentsId(a.id, wv.getWebContentsId())
+      } catch {}
+    })
     return () => {
+      clearTimeout(snapshotTimer)
+      setLoaded(false)
       registry.unregister(a.id, wv)
+      try {
+        window.panel.reportWebContentsId(a.id, -1)
+      } catch {}
       wv.remove()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -151,7 +207,7 @@ export function AccountColumn(p: Props): React.JSX.Element {
     ? { order: p.order, transform: CSS.Translate.toString(sortable.transform), transition: sortable.transition }
     : {}
 
-  const extra = a.usage.extraText ? a.usage.extraText.replace(/个词元$/, ' 词元') : null
+  const extra = a.usage.extraText ? a.usage.extraText.replace(/个(词元|口令)$/, ' $1') : null
 
   const confirmSleep = async (): Promise<void> => {
     setMenuOpen(false)
@@ -210,7 +266,13 @@ export function AccountColumn(p: Props): React.JSX.Element {
             </button>
           </div>
         </div>
-        <WeeklyUsage a={a} state={p.usageState} flash={p.usageFlash} onRefresh={p.onRefreshUsage} />
+        <WeeklyUsage
+          a={a}
+          state={p.usageState}
+          flash={p.usageFlash}
+          onRefresh={p.onRefreshUsage}
+          intervalMin={p.rules.usage.intervalMin}
+        />
         {s?.lastActivity && (
           <div className="row4">
             <span className="activity" title="右侧状态面板的最新动态">
@@ -231,7 +293,23 @@ export function AccountColumn(p: Props): React.JSX.Element {
               <span className="mi-main">刷新</span>
               <span className="mi-note">重新加载这一列</span>
             </button>
-            <label className="menu-field" title="页面上只抓得到重置日期，时刻需要手填；留空则只显示日期">
+            <label className="menu-field" title="设置重置日期后将按日期时间倒推显示剩余时间；留空则沿用抓取到的日期">
+              <span className="mi-icon"><IconClock size={17} /></span>
+              <span className="mi-main">重置日期</span>
+              <input
+                type="date"
+                key={a.resetDate ?? ''}
+                defaultValue={a.resetDate ?? ''}
+                onBlur={(e) => {
+                  const v = e.target.value
+                  if (v !== (a.resetDate ?? '')) p.onChange((x) => (v ? (x.resetDate = v) : delete x.resetDate))
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
+                }}
+              />
+            </label>
+            <label className="menu-field" title="配合重置日期倒推显示；若未设日期则与抓取到的日期拼接">
               <span className="mi-icon"><IconClock size={17} /></span>
               <span className="mi-main">重置时间</span>
               <input
@@ -279,6 +357,7 @@ export function AccountColumn(p: Props): React.JSX.Element {
         )}
       </header>
       <div className="webview-holder" ref={holder}>
+        {p.snapshot && !loaded && <img className="snapshot" src={p.snapshot} alt="" />}
         {a.sleeping && <div className="placeholder">已休眠 · 不占内存。在 ⚙ 菜单里选「工作」恢复</div>}
       </div>
     </section>

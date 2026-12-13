@@ -1,4 +1,5 @@
 import { ipcRenderer } from 'electron'
+import { readUsageInPage } from '../shared/usage-read'
 import type { AccountStatus, Rules } from '../shared/types'
 
 // 注入到每个 muse.ai webview（隔离世界，沙箱）。职责：
@@ -176,8 +177,47 @@ document.addEventListener(
 ipcRenderer.on('muse:inject', (_e, job) => void inject(job))
 ipcRenderer.on('muse:report', () => report(true))
 
-// 3 秒一次；页面隐藏（不在当前组）时 Chromium 会自动再降频
-setInterval(() => report(), 3000)
+// 借这一列现成的页面读额度：不用另开窗口，也不会碰用户正在看的界面
+ipcRenderer.on('muse:readUsage', async (_e, job: { id: string; rules: Rules['usage'] }) => {
+  let r: { raw?: string; bars?: number[]; error?: string }
+  try {
+    r = await readUsageInPage(job.rules, 8000)
+  } catch (e) {
+    r = { error: String(e) }
+  }
+  ipcRenderer.sendToHost('muse:usage', { id: job.id, ...r })
+})
+
+// 轮询频率跟着可见性走：当前组 3 秒一次；不在当前组（整列 display:none）20 秒一次。
+// 隐藏时 Chromium 只会压 rAF，JS 定时器照跑，所以这里要自己降频 —— 8 个号空闲时的 CPU 大头就在这。
+const POLL_VISIBLE_MS = 3000
+const POLL_HIDDEN_MS = 20000
+let forcedHidden = false
+let pollTimer: ReturnType<typeof setTimeout> | null = null
+
+function pollDelay(): number {
+  return forcedHidden || document.hidden ? POLL_HIDDEN_MS : POLL_VISIBLE_MS
+}
+
+function schedulePoll(): void {
+  if (pollTimer) clearTimeout(pollTimer)
+  pollTimer = setTimeout(() => {
+    report()
+    schedulePoll()
+  }, pollDelay())
+}
+
+ipcRenderer.on('muse:visibility', (_e, visible: boolean) => {
+  const next = !visible
+  if (next === forcedHidden) return
+  forcedHidden = next
+  // 刚好变回可见时立刻补一次，别让列头状态停在 20 秒前
+  if (!forcedHidden) report()
+  schedulePoll()
+})
+document.addEventListener('visibilitychange', schedulePoll)
+
+schedulePoll()
 window.addEventListener('DOMContentLoaded', () => {
   ipcRenderer.sendToHost('muse:ready')
   new MutationObserver(() => {

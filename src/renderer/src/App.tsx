@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { closestCenter, CollisionDetection, DndContext, DragEndEvent, DragOverEvent, DragOverlay, DragStartEvent, MeasuringStrategy, Modifier, PointerSensor, pointerWithin, useSensor, useSensors } from '@dnd-kit/core'
 import { getEventCoordinates } from '@dnd-kit/utilities'
 import { arrayMove, horizontalListSortingStrategy, SortableContext } from '@dnd-kit/sortable'
-import type { Account, AccountStatus, AppConfig, Tab } from '../../shared/types'
+import type { Account, AccountStatus, AppConfig, Tab, Usage } from '../../shared/types'
 import { emptyUsage, resetLabel } from '../../shared/types'
 import { AccountColumn, type UsageFlash } from './components/AccountColumn'
 import { TabBar } from './components/TabBar'
@@ -51,11 +51,21 @@ interface DragPreview {
   view: string
 }
 
+function hourKey(d: Date): string {
+  return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}-${d.getHours()}`
+}
+
 export function App(): React.JSX.Element {
   const [cfg, setCfg] = useState<AppConfig | null>(null)
   const [musePreload, setMusePreload] = useState('')
   const [statuses, setStatuses] = useState<Record<string, AccountStatus>>({})
   const [mounted, setMounted] = useState<Set<string>>(new Set())
+  const mountedRef = useRef<Set<string>>(mounted)
+  mountedRef.current = mounted
+  // 页面卸载前留下的截图（只在内存里），重新加载时先顶上，避免白屏
+  const [snapshots, setSnapshots] = useState<Record<string, string>>({})
+  const snapshotsRef = useRef<Record<string, string>>({})
+  snapshotsRef.current = snapshots
   const [liveWidth, setLiveWidth] = useState<number | null>(null)
   const cfgRef = useRef<AppConfig | null>(null)
   cfgRef.current = cfg
@@ -83,6 +93,61 @@ export function App(): React.JSX.Element {
   const shownRef = useRef<string[]>([])
   const collision = useMemo(() => makeCollision(() => shownRef.current), [])
 
+  // 错峰挂载：第一列立刻起，其余每 400ms 起一个。
+  // 8 个页面同时 hydrate 会互相抢网络和 CPU，错峰后首屏快很多。
+  const mountStaggered = useCallback((ids: string[]) => {
+    if (!ids.length) return
+    setMounted((m) => (m.has(ids[0]) ? m : new Set(m).add(ids[0])))
+    ids.slice(1).forEach((id, i) => {
+      setTimeout(() => setMounted((m) => (m.has(id) ? m : new Set(m).add(id))), 400 * (i + 1))
+    })
+  }, [])
+
+  // 留一张截图（JPEG）。只截「此刻可见」的页面：隐藏的页面 capturePage 会一直不返回，
+  // 所以看不见的直接跳过，并且每次都加超时，绝不能挡住卸载流程。
+  const captureSnapshots = useCallback(async (ids: string[]) => {
+    const next: Record<string, string> = {}
+    await Promise.all(
+      ids.map(async (id) => {
+        const el = registry.get(id)?.el
+        if (!el) return
+        const r = el.getBoundingClientRect()
+        if (r.width < 2 || r.height < 2) return
+        try {
+          const img = await Promise.race([
+            el.capturePage(),
+            new Promise<null>((res) => setTimeout(() => res(null), 1500))
+          ])
+          // 沙箱渲染层里没有 Buffer（toJPEG 会报错），所以走 toDataURL；顺便缩到 700px 宽，一张几十 KB
+          if (img && !img.isEmpty()) next[id] = img.resize({ width: 700, quality: 'good' }).toDataURL()
+        } catch {
+          // 截图失败无所谓：没有截图就退回原来的白屏过渡
+        }
+      })
+    )
+    if (Object.keys(next).length) setSnapshots((s) => ({ ...s, ...next }))
+  }, [])
+
+  // 给当前组每个页面留一张最新截图（页面可见时才有内容，隐藏后 capturePage 是空白的）
+  const captureActiveTab = useCallback(() => {
+    const c = cfgRef.current
+    if (!c) return
+    const ids = c.tabs.find((t) => t.id === c.window.activeTabId)?.accountIds ?? []
+    void captureSnapshots(ids.filter((id) => mountedRef.current.has(id)))
+  }, [captureSnapshots])
+
+  // 卸载页面：先留截图，再销毁 webview（顺序不能反，否则截到的是空白）
+  const dropPages = useCallback(
+    async (ids: string[]) => {
+      const set = new Set(ids)
+      if (!set.size) return
+      await captureSnapshots([...set])
+      setMounted((m) => new Set([...m].filter((id) => !set.has(id))))
+      setStatuses((s) => Object.fromEntries(Object.entries(s).filter(([id]) => !set.has(id))))
+    },
+    [captureSnapshots]
+  )
+
   // ---------- 初始化 ----------
   useEffect(() => {
     void (async () => {
@@ -92,10 +157,10 @@ export function App(): React.JSX.Element {
       // 启动时只加载当前组；其它组等切过去再加载。
       // 若关闭了自动休眠（hibernateAfterMin = 0），则沿用"全部常驻"：其余组错峰加载
       const active = c.tabs.find((t) => t.id === c.window.activeTabId)?.accountIds ?? []
-      setMounted(new Set(active))
+      mountStaggered(active)
       if (!c.rules.perf.hibernateAfterMin) {
         const rest = Object.keys(c.accounts).filter((id) => !active.includes(id))
-        rest.forEach((id, i) => setTimeout(() => setMounted((m) => new Set(m).add(id)), 2000 + i * 1500))
+        rest.forEach((id, i) => setTimeout(() => setMounted((m) => (m.has(id) ? m : new Set(m).add(id))), 3000 + i * 1500))
       }
     })()
     const offs = [
@@ -129,12 +194,34 @@ export function App(): React.JSX.Element {
       })
     )
   }, [])
+  // 刷新额度：账号页面已经加载 → 借这一列现成的页面读（亚秒级、不开窗）；
+  // 没加载/休眠中 → 交回主进程开离屏窗口（约 7 秒，全局串行）。
   const refreshUsage = useCallback(async (id: string): Promise<void> => {
     const before = cfgRef.current?.accounts[id]?.usage
-    const { usage: after, error } = await window.panel.refreshUsage(id)
+    let after: Usage | null = null
+    let error: string | null = null
+    // 页面在跑、且已就绪才借；正在导航（dom-ready 之间）或没挂载就走离屏窗口
+    const live =
+      mountedRef.current.has(id) && !cfgRef.current?.accounts[id]?.sleeping && registry.isReady(id)
+    if (live) {
+      setUsageState((m) => ({ ...m, [id]: 'running' }))
+      try {
+        const r = await registry.readUsage(id, cfgRef.current!.rules.usage)
+        if (r.raw) after = await window.panel.saveUsage(id, r.raw, r.bars)
+        else error = r.error ?? '读取失败'
+      } finally {
+        setUsageState((m) => {
+          const n = { ...m }
+          delete n[id]
+          return n
+        })
+      }
+    } else {
+      ;({ usage: after, error } = await window.panel.refreshUsage(id))
+    }
     let flash: UsageFlash
     if (error || !after) flash = { kind: 'error', text: `刷新失败：${error ?? '读取失败'}` }
-    else if (before?.weeklyPercent === after.weeklyPercent && before?.extraText === after.extraText) flash = { kind: 'same', text: '已是最新' }
+    else if (before?.weeklyPercent === after.weeklyPercent && before?.extraText === after.extraText && before?.resetText === after.resetText) flash = { kind: 'same', text: '已是最新' }
     else {
       const from = before?.weeklyPercent
       flash = { kind: 'ok', text: from != null && after.weeklyPercent != null ? `已更新 ${from}% → ${after.weeklyPercent}%` : '已更新' }
@@ -160,7 +247,49 @@ export function App(): React.JSX.Element {
     [refreshUsage]
   )
 
+  // ---------- 定时刷新 ----------
+  // 每天 5:00–22:00 每小时自动刷一次：已加载的号借页面（快），其余走主进程串行队列（慢但不占常驻）。
+  // 串行执行，避免 8 个号同时开设置页把 CPU 顶满。
+  useEffect(() => {
+    let lastKey = hourKey(new Date())
+    const timer = setInterval(() => {
+      const now = new Date()
+      if (now.getHours() < 5 || now.getHours() > 22) return
+      const key = hourKey(now)
+      if (key === lastKey) return
+      lastKey = key
+      const ids = Object.values(cfgRef.current?.accounts ?? {})
+        .filter((a) => !a.sleeping)
+        .map((a) => a.id)
+      void (async () => {
+        for (const id of ids) await refreshUsage(id)
+      })()
+    }, 30_000)
+    return () => clearInterval(timer)
+  }, [refreshUsage])
+
   const ensureMounted = useCallback((id: string) => setMounted((m) => (m.has(id) ? m : new Set(m).add(id))), [])
+
+  // ---------- 暖池：后台最多保留 N 个非当前组的页面 ----------
+  // 不做「整组休眠」那种全有全无：切走时按最近使用时间 LRU 淘汰，
+  // 当前组的页面永远保留；切回去时多数情况不用重新加载（登录态在 partition 里，卸载也不掉）。
+  const lastUsedRef = useRef<Record<string, number>>({})
+
+  // 每分钟给当前组留一张截图（约 60ms CPU/分钟）：万一切组时的截图来不及，
+  // 后台页面被淘汰后也有东西可显示
+  useEffect(() => {
+    const timer = setInterval(() => {
+      if (document.visibilityState === 'visible') captureActiveTab()
+    }, 60_000)
+    const onVisible = (): void => {
+      if (document.visibilityState === 'visible') captureActiveTab()
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
+  }, [captureActiveTab])
 
   // ---------- 非当前组自动休眠 ----------
   // 切到某个组时加载它的账号；离开一个组超过 hibernateAfterMin 分钟，就卸载该组的页面释放内存。
@@ -173,12 +302,30 @@ export function App(): React.JSX.Element {
     const ids = c.tabs.find((t) => t.id === activeTabId)?.accountIds ?? []
     delete leftAt.current[activeTabId]
     for (const t of c.tabs) if (t.id !== activeTabId && !(t.id in leftAt.current)) leftAt.current[t.id] = Date.now()
-    setMounted((m) => {
-      const n = new Set(m)
-      ids.forEach((id) => n.add(id))
-      return n
-    })
-  }, [activeTabId])
+    mountStaggered(ids)
+  }, [activeTabId, mountStaggered])
+  // 当前组每次可见时刷新使用时间，作为 LRU 的依据
+  useEffect(() => {
+    const c = cfgRef.current
+    if (!c || !activeTabId) return
+    const now = Date.now()
+    for (const id of c.tabs.find((t) => t.id === activeTabId)?.accountIds ?? []) lastUsedRef.current[id] = now
+  }, [activeTabId, mounted])
+
+  // 超出暖池上限就把最久没用过的后台页面卸载（partition 保留，切回去重新加载）
+  useEffect(() => {
+    const c = cfgRef.current
+    const limit = c?.rules.perf.warmPoolSize ?? 0
+    if (!c || !limit || !activeTabId) return
+    const activeIds = new Set(c.tabs.find((t) => t.id === activeTabId)?.accountIds ?? [])
+    const background = [...mounted].filter((id) => !activeIds.has(id))
+    if (background.length <= limit) return
+    const drop = background
+      .sort((a, b) => (lastUsedRef.current[a] ?? 0) - (lastUsedRef.current[b] ?? 0))
+      .slice(0, background.length - limit)
+    void dropPages(drop)
+  }, [mounted, activeTabId, cfg?.rules.perf.warmPoolSize, dropPages])
+
   useEffect(() => {
     const timer = setInterval(() => {
       const c = cfgRef.current
@@ -191,11 +338,7 @@ export function App(): React.JSX.Element {
         if (since && Date.now() - since > min * 60_000) t.accountIds.forEach((id) => stale.add(id))
       }
       if (!stale.size) return
-      setMounted((m) => {
-        if (![...stale].some((id) => m.has(id))) return m
-        return new Set([...m].filter((id) => !stale.has(id)))
-      })
-      setStatuses((s) => Object.fromEntries(Object.entries(s).filter(([id]) => !stale.has(id))))
+      void dropPages([...stale])
     }, 30_000)
     return () => clearInterval(timer)
   }, [])
@@ -210,6 +353,21 @@ export function App(): React.JSX.Element {
     setCfg(next)
     void window.panel.setConfig(next)
   }, [])
+
+  // 切组：先把当前组的截图留下再切。页面一隐藏，capturePage 就会被取消（UnknownVizError），
+  // 所以最多等 300ms —— 通常几十毫秒就够，感觉不出延迟。
+  const switchTab = useCallback(
+    async (id: string) => {
+      const c = cfgRef.current
+      if (!c || c.window.activeTabId === id) return
+      const ids = (c.tabs.find((t) => t.id === c.window.activeTabId)?.accountIds ?? []).filter((x) =>
+        mountedRef.current.has(x)
+      )
+      await Promise.race([captureSnapshots(ids), new Promise((r) => setTimeout(r, 800))])
+      update((x) => (x.window.activeTabId = id))
+    },
+    [captureSnapshots, update]
+  )
 
   // 组工作 / 组休眠：按组内顺序逐个切换账号的 sleeping，每一步都重新读最新配置
   const groupBusy = useRef<Set<string>>(new Set())
@@ -438,7 +596,7 @@ export function App(): React.JSX.Element {
             tabs={tabs}
             activeId={activeTab.id}
             busyCount={busyCount}
-            onSelect={(id) => update((c) => (c.window.activeTabId = id))}
+            onSelect={(id) => void switchTab(id)}
             onRename={(id, name) => update((c) => (c.tabs.find((t) => t.id === id)!.name = name))}
             onAdd={() =>
               update((c) => {
@@ -485,6 +643,7 @@ export function App(): React.JSX.Element {
                   account={a}
                   status={statuses[a.id] ?? null}
                   visible={tabOf[a.id] === activeTab.id}
+                  snapshot={snapshots[a.id] ?? null}
                   order={activeTab.accountIds.indexOf(a.id)}
                   mounted={mounted.has(a.id)}
                   musePreload={musePreload}
@@ -500,7 +659,13 @@ export function App(): React.JSX.Element {
             </div>
           </SortableContext>
         </main>
-        <SettingsDialog open={settingsOpen} onClose={() => setSettingsOpen(false)} updateState={updateState} />
+        <SettingsDialog
+          open={settingsOpen}
+          onClose={() => setSettingsOpen(false)}
+          updateState={updateState}
+          warmPoolSize={cfg?.rules.perf.warmPoolSize ?? 0}
+          onWarmPoolSize={(n) => update((c) => (c.rules.perf.warmPoolSize = n))}
+        />
         {updateState.phase !== 'idle' && (
           <div
             style={{
@@ -543,7 +708,7 @@ export function App(): React.JSX.Element {
             <div className="drag-card-name">{dragged.name}</div>
             <div className="drag-card-sub">
               {dragged.usage.weeklyPercent != null ? `每周额度 ${dragged.usage.weeklyPercent}% 已用` : '额度未知'}
-              {resetLabel(dragged.usage.resetText, dragged.resetTime) && ` · ${resetLabel(dragged.usage.resetText, dragged.resetTime)}`}
+              {resetLabel(dragged.usage.resetText, dragged.resetTime, dragged.resetDate) && ` · ${resetLabel(dragged.usage.resetText, dragged.resetTime, dragged.resetDate)}`}
             </div>
           </div>
         )}

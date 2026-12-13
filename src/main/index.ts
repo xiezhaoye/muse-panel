@@ -1,4 +1,15 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, session, shell } from 'electron'
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  ipcMain,
+  Menu,
+  nativeImage,
+  Notification,
+  session,
+  shell,
+  webContents
+} from 'electron'
 import { join } from 'node:path'
 import {
   configPath,
@@ -10,7 +21,7 @@ import {
   setConfig,
   updateConfig
 } from './config'
-import { initUsageQueue, refreshUsage, usageQueueState } from './usage'
+import { initUsageQueue, refreshUsage, saveUsage, usageQueueState } from './usage'
 import { checkForUpdates, initUpdater, installUpdate, pendingUpdateVersion } from './updater'
 import type { AppConfig } from '../shared/types'
 
@@ -133,6 +144,50 @@ function send(channel: string, ...args: unknown[]): void {
   win?.webContents.send(channel, ...args)
 }
 
+// webContentsId → 账号名，只用于开发者内存面板（app.getAppMetrics 只给 pid）
+const wcIdToAccount = new Map<number, string>()
+
+interface MetricRow {
+  pid: number
+  kind: string
+  account?: string
+  memMB: number
+  cpu: number
+}
+
+/** 每个进程的常驻内存（KB → MB）与 CPU，能对上账号名的就标上 */
+function collectMetrics(): MetricRow[] {
+  const byPid = new Map<number, string>()
+  for (const [wcId, accountId] of wcIdToAccount) {
+    const pid = webContents.fromId(wcId)?.getOSProcessId()
+    if (pid) byPid.set(pid, accountId)
+  }
+  return app
+    .getAppMetrics()
+    .map((m) => ({
+      pid: m.pid,
+      kind: m.type,
+      account: byPid.get(m.pid),
+      memMB: Math.round((m.memory?.workingSetSize ?? 0) / 1024),
+      cpu: Math.round(m.cpu?.percentCPUUsage ?? 0)
+    }))
+    .sort((a, b) => b.memMB - a.memMB)
+}
+
+/** 开发模式下每 15 秒在终端打一张内存表：谁在吃内存，一眼可见 */
+function startDevMetrics(): void {
+  setInterval(() => {
+    const rows = collectMetrics()
+    const pages = rows.filter((r) => r.account)
+    const total = rows.reduce((s, r) => s + r.memMB, 0)
+    console.log(
+      `[diag] 总计 ${total}MB · ${pages.length} 个页面 ${pages.reduce((s, r) => s + r.memMB, 0)}MB · 空闲 CPU ${rows.reduce((s, r) => s + r.cpu, 0)}%`
+    )
+    console.table(rows.map((r) => ({ who: r.account ?? r.kind, pid: r.pid, MB: r.memMB, cpu: r.cpu })))
+  }, 15_000)
+}
+
+
 // 更新器需要：给界面发进度、按待安装状态重建菜单、拿到窗口设进度条
 initUpdater({ send, rebuildMenu: buildMenu, getWindow: () => win })
 
@@ -148,8 +203,19 @@ function registerIpc(): void {
   ipcMain.handle('update:check', () => checkForUpdates(true))
   ipcMain.handle('update:install', () => installUpdate())
   ipcMain.handle('update:pending', () => pendingUpdateVersion())
+  // 冷路径：账号页面没在跑时，开离屏窗口读
   ipcMain.handle('usage:refresh', (_e, id: string) => refreshUsage(id))
+  // 热路径：渲染层让 preload 在常驻页面里读完了，交回来落盘
+  ipcMain.handle('usage:save', (_e, id: string, raw: string | undefined, bars: number[] | undefined) =>
+    saveUsage(id, raw, bars ?? [])
+  )
   ipcMain.handle('usage:queueState', () => usageQueueState())
+  // 开发者面板：每个页面实际占了多少内存
+  ipcMain.on('diag:wcId', (_e, accountId: string, wcId: number) => {
+    if (wcId > 0) wcIdToAccount.set(wcId, accountId)
+    else for (const [id, acc] of wcIdToAccount) if (acc === accountId) wcIdToAccount.delete(id)
+  })
+  ipcMain.handle('diag:metrics', () => collectMetrics())
   ipcMain.handle('account:clearData', async (_e, id: string) => {
     await session.fromPartition(`persist:muse-${id}`).clearStorageData()
     return true
@@ -163,6 +229,12 @@ function registerIpc(): void {
 }
 
 app.whenReady().then(() => {
+  // 开发模式下 Dock 会显示 Electron 默认图标，手动换成应用图标（打包后由 .icns 决定）
+  if (process.platform === 'darwin' && !app.isPackaged) {
+    const iconPath = join(__dirname, '../../resources/icon-1024.png')
+    const icon = nativeImage.createFromPath(iconPath)
+    if (!icon.isEmpty()) app.dock?.setIcon(icon)
+  }
   // 账号页面里用不上拼写检查，关掉省一点内存和 CPU
   app.on('session-created', (ses) => ses.setSpellCheckerEnabled(false))
   const cfg = loadConfig()
@@ -172,9 +244,10 @@ app.whenReady().then(() => {
   // 不在启动时自动检查更新，只有用户点「检查更新…」才查
 
   onConfigChange((c) => send('config:changed', c))
-  // 额度只在用户点刷新时读取（串行队列），不做启动时或定时的抓取
+  // 冷路径的串行队列状态（排队中 / 读取中）推给界面
   initUsageQueue((id, state) => send('usage:state', id, state))
-
+  // 自动刷新由渲染层驱动（它知道哪些页面已经加载，热路径不用开窗）
+  if (!app.isPackaged) startDevMetrics()
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow(getConfig())

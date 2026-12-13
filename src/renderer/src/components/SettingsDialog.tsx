@@ -11,9 +11,14 @@ interface Props {
   open: boolean
   onClose: () => void
   updateState: UpdateState
+  /** 后台保留页面数；0 = 不限 */
+  warmPoolSize: number
+  onWarmPoolSize: (n: number) => void
 }
 
-export function SettingsDialog({ open, onClose, updateState }: Props): React.JSX.Element | null {
+const WARM_CHOICES = [1, 2, 3, 4, 6, 0]
+
+export function SettingsDialog({ open, onClose, updateState, warmPoolSize, onWarmPoolSize }: Props): React.JSX.Element | null {
   const [version, setVersion] = useState('')
   const [checking, setChecking] = useState(false)
   // 打开时查一次主进程里已下载待安装的版本（菜单项之外的入口）
@@ -78,6 +83,26 @@ export function SettingsDialog({ open, onClose, updateState }: Props): React.JSX
           <button className="settings-btn" disabled={checking} onClick={() => void check()}>
             {checking ? '检查中…' : '检查更新'}
           </button>
+        </div>
+
+        <div className="settings-row">
+          <span className="settings-label" title="当前组的页面永远是热的；这里控制还能额外保留几个后台页面（最近用过的优先）">
+            后台保留页面
+          </span>
+          <span className="settings-seg">
+            {WARM_CHOICES.map((n) => (
+              <button
+                key={n}
+                className={`settings-seg-btn ${warmPoolSize === n ? 'on' : ''}`}
+                onClick={() => onWarmPoolSize(n)}
+              >
+                {n === 0 ? '不限' : n}
+              </button>
+            ))}
+          </span>
+        </div>
+        <div className="settings-hint">
+          保留得越多，切组时越不用等待，内存占用也越高。{warmPoolSize > 0 ? `当前最多额外保留 ${warmPoolSize} 个后台页面。` : '当前所有页面常驻。'}
         </div>
 
         {updateState.phase === 'downloading' && (
