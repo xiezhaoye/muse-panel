@@ -13,8 +13,12 @@ DEVICE=${1:-$(xcrun devicectl list devices 2>/dev/null | awk '/physical/ && /iPh
 [[ -n $DEVICE ]] || { echo "没找到已连接的 iPhone"; exit 1; }
 
 xcodegen generate --quiet
+# Target the DEVICE, not generic/platform=iOS: a Personal Team can only create
+# a profile for a registered device, and registration happens for the device in
+# the destination. With the generic destination Xcode answers "your team has no
+# devices from which to generate a provisioning profile".
 xcodebuild -project MusePanel.xcodeproj -scheme MusePanel -configuration Release \
-  -destination 'generic/platform=iOS' -derivedDataPath build/dd \
+  -destination "id=$DEVICE" -derivedDataPath build/dd \
   -allowProvisioningUpdates -allowProvisioningDeviceRegistration build | grep -E "error|BUILD"
 xcrun devicectl device install app --device "$DEVICE" build/dd/Build/Products/Release-iphoneos/MusePanel.app
 echo "已安装到 $DEVICE。签名有效期 7 天。"

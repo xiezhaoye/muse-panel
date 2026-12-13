@@ -1,179 +1,94 @@
 <!doctype html>
 <html lang="zh-CN">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Muse Panel · 多 Muse 账号统一面板</title>
-<meta name="description" content="Muse Panel 是一款 macOS 应用：把多个 Muse 账号并排放在同一个窗口里，登录互不干扰，并用分组来整理账号。">
-<link rel="icon" type="image/svg+xml" href="logo.svg">
-<meta property="og:title" content="Muse Panel">
-<meta property="og:description" content="在一个窗口里同时使用多个 Muse 账号 · Use several Muse accounts side by side in one window.">
-<meta property="og:image" content="https://musepanel.xiezhaoye.site/screenshot.jpg">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#f5f5f7">
+<title>Muse Panel · 在一个窗口里同时使用多个 Muse 账号</title>
+<meta name="description" content="在一个窗口里同时使用多个 Muse 账号。独立登录、账号分组与额度查看，为 Apple Silicon Mac 打造。MIT 协议开源。"><link rel="canonical" href="https://musepanel.xiezhaoye.site/"><link rel="icon" type="image/svg+xml" href="logo.svg">
+<meta property="og:type" content="website"><meta property="og:locale" content="zh_CN"><meta property="og:title" content="Muse Panel"><meta property="og:description" content="在一个窗口里同时使用多个 Muse 账号。独立登录、账号分组与额度查看，为 Apple Silicon Mac 打造。MIT 协议开源。"><meta property="og:url" content="https://musepanel.xiezhaoye.site/"><meta property="og:image" content="https://musepanel.xiezhaoye.site/screenshot.jpg"><meta name="twitter:card" content="summary_large_image">
 <style>
-:root {
-  --bg: #f6f6f4; --card: #ffffff; --text: #1f1f1d; --muted: #5f5f59;
-  --line: #e2e2dd; --accent: #2f6fde; --btn: #1f1f1d; --btn-text: #ffffff;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #161615; --card: #20201e; --text: #ececea; --muted: #a3a39c;
-    --line: #34342f; --btn: #ececea; --btn-text: #161615;
-  }
-}
-* { box-sizing: border-box; }
-body {
-  margin: 0; background: var(--bg); color: var(--text);
-  font: 16px/1.7 -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
-}
-main { max-width: 960px; margin: 0 auto; padding: 56px 16px 40px; }
-.lang { position: absolute; top: 16px; right: 16px; display: flex; gap: 4px; }
-.lang button {
-  border: 1px solid var(--line); background: var(--card); color: var(--muted);
-  border-radius: 8px; padding: 4px 10px; font: inherit; font-size: 13px; cursor: pointer;
-}
-.lang button[aria-pressed="true"] { color: var(--text); border-color: var(--text); }
-.hero { text-align: center; }
-.hero img { width: 88px; height: 88px; }
-h1 { font-size: 42px; line-height: 1.2; margin: 16px 0 8px; letter-spacing: -0.5px; }
-.tagline { font-size: 21px; margin: 0 0 8px; }
-.sub { color: var(--muted); margin: 0 auto 28px; max-width: 560px; }
-.download {
-  display: inline-flex; align-items: center; gap: 10px; padding: 14px 28px;
-  background: var(--btn); color: var(--btn-text); border-radius: 12px;
-  font-size: 18px; font-weight: 600; text-decoration: none;
-}
-.download:hover { opacity: .9; }
-.download:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
-.meta { color: var(--muted); font-size: 14px; margin: 12px 0 0; }
-.links { margin: 14px 0 0; font-size: 15px; }
-.links a { color: var(--text); }
-.shot { margin: 44px 0 0; }
-.shot img {
-  display: block; width: 100%; height: auto; border-radius: 12px;
-  border: 1px solid var(--line); background: var(--card);
-  box-shadow: 0 14px 44px rgba(0, 0, 0, .16);
-}
-figcaption { color: var(--muted); font-size: 14px; text-align: center; margin: 10px 0 0; }
-.features { display: grid; gap: 14px; margin: 44px 0 0; padding: 0; list-style: none; }
-@media (min-width: 720px) { .features { grid-template-columns: 1fr 1fr; } }
-.features > li { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 18px 20px; }
-.features h2 { font-size: 18px; margin: 0 0 6px; }
-.features ul { margin: 0; padding-left: 18px; color: var(--muted); font-size: 15px; }
-.notice { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px 20px; margin: 28px 0 0; }
-.notice h2 { font-size: 17px; margin: 0 0 6px; }
-.notice ol { margin: 0; padding-left: 20px; color: var(--muted); font-size: 15px; }
-code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; background: var(--line); padding: 2px 6px; border-radius: 6px; word-break: break-all; }
-footer { color: var(--muted); font-size: 13px; text-align: center; margin: 40px 0 0; }
-footer a { color: var(--muted); }
-html[lang="en"] [data-zh], html[lang="zh-CN"] [data-en] { display: none; }
+:root{color-scheme:light;--bg:#fff;--surface:#f5f5f7;--ink:#1d1d1f;--muted:#6e6e73;--blue:#0071e3;--line:#e5e5ea;--ease:cubic-bezier(.23,1,.32,1);--font:-apple-system,BlinkMacSystemFont,"SF Pro Display","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif}
+*{box-sizing:border-box}html{scroll-padding-top:88px}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.75 var(--font);-webkit-font-smoothing:antialiased}a{color:inherit;text-decoration:none}button{font:inherit;cursor:pointer}a,button,summary{touch-action:manipulation;-webkit-tap-highlight-color:transparent}a:focus-visible,button:focus-visible,summary:focus-visible{outline:3px solid #76b8fa;outline-offset:5px}h1,h2,h3,p,figure{margin:0}h1,h2,h3{font-weight:600;letter-spacing:-.035em;text-wrap:balance}p{text-wrap:pretty}img{display:block;max-width:100%;height:auto}svg{fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;flex:none}.wrap{max-width:1160px;padding:0 32px;margin:auto}.skip{position:fixed;left:16px;top:-80px;padding:10px 18px;z-index:100;background:var(--ink);color:#fff;border-radius:8px}.skip:focus{top:12px}
+.nav{position:sticky;top:0;height:68px;z-index:10;background:#fffffff0;backdrop-filter:blur(18px);border-bottom:1px solid var(--line)}.nav-inner{height:100%;max-width:1200px;padding:0 32px;margin:auto;display:flex;align-items:center;justify-content:space-between;gap:24px}.brand{display:inline-flex;align-items:center;gap:10px;font-size:21px;font-weight:600;letter-spacing:-.035em;white-space:nowrap}.brand img{width:34px;height:34px;border-radius:8px}.nav-links{display:flex;align-items:center;gap:27px;font-size:13px}.nav-download{padding:8px 18px;background:var(--blue);color:#fff;border-radius:24px;white-space:nowrap}.lang{display:flex;gap:2px;border:1px solid var(--line);padding:3px;border-radius:20px}.lang button{border:0;background:transparent;color:var(--muted);padding:4px 8px;border-radius:15px;font-size:11px;line-height:1.5}.lang button[aria-pressed=true]{color:var(--ink);background:var(--surface)}
+.hero{text-align:center;padding-top:76px}.eyebrow{color:var(--muted);font-size:13px;font-weight:500}.hero h1{font-size:clamp(40px,5.4vw,68px);line-height:1.23;margin:22px 0 24px}.accent-line{color:#77777e}.lead{max-width:680px;margin:auto;font-size:18px;line-height:1.85;color:var(--muted)}.actions{display:flex;justify-content:center;align-items:center;gap:14px;margin-top:28px;flex-wrap:wrap}.button{display:inline-flex;align-items:center;justify-content:center;gap:10px;min-height:46px;padding:11px 24px;border-radius:28px;font-size:15px;font-weight:500;white-space:nowrap;border:0;transition:transform 140ms var(--ease),background-color 140ms var(--ease)}.button:active{transform:scale(.98)}.button svg{width:18px;height:18px}.primary{color:#fff;background:var(--blue)}.secondary{color:var(--blue);background:#f0f5fc}.meta{font-size:12px;color:var(--muted);margin-top:16px;font-variant-numeric:tabular-nums}.hero-figure{margin:52px -10px 0}.screenshot-link{display:block;border-radius:16px;cursor:zoom-in}.hero-figure img{width:100%;border-radius:16px;border:1px solid #e8e8ed;box-shadow:0 22px 70px -24px #26374c55}.caption{display:flex;justify-content:space-between;gap:20px;text-align:left;padding:17px 4px;color:var(--muted);font-size:12px}.caption a{color:var(--blue)}.capabilities{display:flex;justify-content:center;gap:0;padding:30px 0 34px;border-bottom:1px solid var(--line);font-size:13px;color:var(--muted)}.capabilities>span{padding:0 28px;border-right:1px solid var(--line)}.capabilities>span:last-child{border:0}
+.section{padding:96px 0}.section h2{font-size:clamp(30px,3.8vw,44px);line-height:1.3}.section-lead{max-width:650px;color:var(--muted);font-size:17px;margin-top:22px;line-height:1.85}.split{display:grid;grid-template-columns:.95fr 1.1fr;gap:88px;align-items:start}.feature-list article{padding:25px 0;border-bottom:1px solid var(--line)}.feature-list article:first-child{padding-top:0}.feature-list article:last-child{padding-bottom:0;border-bottom:0}.feature-list h3{font-size:21px;line-height:1.5}.feature-list p{margin-top:12px;color:var(--muted);font-size:15px;line-height:1.85}.soft{background:var(--surface)}.spotlight{display:grid;grid-template-columns:.8fr 1.2fr;gap:65px;align-items:center}.spotlight p{margin-top:22px;color:var(--muted);font-size:16px}.spotlight .image-note{margin-top:13px;font-size:12px}.spotlight img{border:1px solid #dedee4;border-radius:14px;box-shadow:0 10px 40px -12px #26374c33}.formats{display:flex;gap:10px;flex-wrap:wrap;margin-top:25px}.formats span{font-size:12px;border:1px solid #dcdce2;border-radius:6px;padding:4px 9px;color:#5d5d66}.gallery{display:grid;grid-template-columns:1fr 1fr;gap:30px;margin-top:44px}.gallery img{border-radius:12px;border:1px solid var(--line)}.gallery figcaption{margin-top:14px;color:var(--muted);font-size:13px}.steps{list-style:none;padding:0;margin:0;counter-reset:steps}.steps li{position:relative;padding:0 0 28px 58px;counter-increment:steps}.steps li:last-child{padding-bottom:0}.steps li:before{content:counter(steps);position:absolute;left:0;top:2px;display:grid;place-items:center;width:32px;height:32px;border-radius:50%;border:1px solid #d2d2d7;font-size:14px;color:var(--muted)}.steps h3{font-size:21px;line-height:1.5}.steps p{color:var(--muted);font-size:15px;margin-top:10px}.check-list{list-style:none;padding:0;margin:24px 0 0}.check-list li{padding:6px 0 6px 24px;position:relative;color:var(--muted);font-size:15px}.check-list li:before{content:"✓";position:absolute;left:0;color:#238247}.mobile-note{border-left:2px solid #d2d2d7;padding-left:30px}.mobile-note p{color:var(--muted);font-size:15px;margin-top:18px}.text-link{color:var(--blue);display:inline-block;margin-top:20px;font-size:14px}.faq details{border-bottom:1px solid var(--line)}.faq details:first-child{border-top:1px solid var(--line)}.faq summary{list-style:none;cursor:pointer;font-size:16px;font-weight:500;line-height:1.6;padding:23px 30px 23px 0;position:relative}.faq summary::-webkit-details-marker{display:none}.faq summary:after{content:"+";position:absolute;right:0;top:16px;font-size:27px;font-weight:400;color:var(--muted)}.faq details[open] summary:after{content:"−"}.faq p{font-size:14px;color:var(--muted);line-height:1.9;padding:0 20px 23px 0}.faq a{color:var(--blue)}
+.download-section{padding:76px 0 82px;text-align:center;background:var(--surface)}.download-section img{width:72px;height:72px;margin:auto;border-radius:17px}.download-section h2{font-size:44px;line-height:1.3;margin:24px 0 18px}.download-section>div>p:not(.meta){color:var(--muted);font-size:16px}.download-section .text-link{font-size:13px}.footer{padding-top:28px;padding-bottom:28px;display:flex;justify-content:space-between;gap:24px;align-items:start;color:var(--muted)}.footer .brand{color:var(--ink);font-size:17px}.footer .brand img{width:26px;height:26px}.footer-copy{max-width:650px;font-size:12px;line-height:1.8}.footer-copy p+p{margin-top:6px}.footer nav{display:flex;gap:20px;font-size:12px;white-space:nowrap}.legal{font-size:12px;color:var(--muted);line-height:1.8;margin-top:28px}.legal a{text-decoration:underline;text-underline-offset:3px}dialog{border:0;border-radius:16px;padding:48px 20px 20px;max-width:min(1500px,95vw);max-height:94vh;background:#fff;box-shadow:0 20px 90px #181b2444;overscroll-behavior:contain}dialog::backdrop{background:#181b24b0;backdrop-filter:blur(6px)}dialog img{max-height:77vh;width:auto;object-fit:contain;margin:auto}dialog p{color:var(--muted);font-size:13px;text-align:center;margin-top:14px}.preview-close{position:absolute;right:16px;top:12px;border:0;background:var(--surface);padding:6px 12px;border-radius:7px;font-size:12px}html[lang=en] [data-zh],html[lang=zh-CN] [data-en]{display:none!important}
+@media(hover:hover) and (pointer:fine){a:hover{color:var(--blue)}.primary:hover,.nav-download:hover{background:#0077ed;color:#fff}.secondary:hover{background:#e5effb}.lang button:hover{background:var(--surface)}}
+@media(max-width:1000px){.split{gap:48px}.spotlight{gap:36px}.capabilities>span{padding:0 20px}.nav-links{gap:20px}.footer{flex-wrap:wrap}.footer-copy{order:3;max-width:none;width:100%}}
+@media(max-width:760px){.wrap{padding:0 24px}.hero{padding-top:58px}.lead{font-size:16px}.split,.spotlight{grid-template-columns:1fr;gap:38px}.section{padding:66px 0}.section-lead{font-size:16px}.section h2{font-size:34px}.gallery{gap:20px}.nav-inner{padding:0 24px}.nav-links{gap:16px}.nav-extra{display:none}.capabilities>span{padding:0 12px;font-size:12px}}
+@media(max-width:640px){.nav{height:62px}.nav-inner{padding:0 18px;gap:10px}.brand{gap:7px;font-size:18px}.brand img{width:29px;height:29px}.nav-links{gap:10px;font-size:12px}.nav-links .nav-repo{display:none}.nav-download{padding:7px 13px}.lang{gap:0;padding:2px}.lang button{font-size:10px;padding:4px 6px}.hero{padding-top:43px}.eyebrow{font-size:11px}.hero h1{font-size:clamp(28px,7.8vw,42px);margin:22px 0;line-height:1.3}.lead{font-size:15px}.button{font-size:14px;min-height:44px;padding:11px 19px}.actions{gap:10px;margin-top:25px}.meta{font-size:11px}.hero-figure{margin:36px -8px 0}.hero-figure img{border-radius:10px}.caption{font-size:11px;display:block;text-align:center;padding:15px 2px}.caption .caption-action{display:none}.capabilities{display:grid;grid-template-columns:1fr 1fr;row-gap:15px;padding:23px 0 28px}.capabilities>span:nth-child(2){border:0}.section{padding:60px 0}.section h2{font-size:31px}.feature-list h3,.steps h3{font-size:20px}.feature-list p,.steps p{font-size:15px}.steps li{padding-left:48px}.gallery{grid-template-columns:1fr;gap:28px;margin-top:30px}.mobile-note{padding-left:22px}.download-section{padding:58px 0 62px}.download-section h2{font-size:34px}.download-section>div>p:not(.meta){font-size:15px}.footer{padding:24px;gap:20px}.footer nav{gap:15px}.footer-copy{font-size:12px}.faq summary{font-size:15px}.faq p{font-size:14px}dialog{padding:45px 10px 16px}.nav-links .nav-features{display:none}}
+@media(max-width:380px){.nav .brand span{display:none}.nav-inner{padding:0 16px}html[lang=en] .hero h1{font-size:25px}}
+@media(prefers-reduced-motion:reduce){*,*:before,*:after{scroll-behavior:auto!important;transition:none!important;animation:none!important}}
 </style>
 </head>
-<body>
-<div class="lang" role="group" aria-label="Language">
-  <button type="button" data-set-lang="zh-CN" aria-pressed="true">中文</button>
-  <button type="button" data-set-lang="en" aria-pressed="false">English</button>
-</div>
-<main>
-  <section class="hero">
-    <img src="logo.svg" alt="Muse Panel">
-    <h1>Muse Panel</h1>
-    <p class="tagline" data-zh>在一个窗口里同时使用多个 Muse 账号</p>
-    <p class="tagline" data-en>Use several Muse accounts side by side in one window</p>
-    <p class="sub" data-zh>macOS 桌面应用。每个账号一列、登录互不干扰，用分组整理账号，额度一眼看清。</p>
-    <p class="sub" data-en>A macOS app. One column per account, each with its own separate login, organized into groups, with each account's quota in view.</p>
-    <a class="download" href="{{DMG_URL}}" download>
-      <span data-zh>下载 Muse Panel {{VERSION}}</span><span data-en>Download Muse Panel {{VERSION}}</span>
-    </a>
-    <p class="meta" data-zh>适用于 Apple 芯片（M1 及更新）的 Mac · {{DMG_SIZE}} MB</p>
-    <p class="meta" data-en>For Apple silicon Macs (M1 and later) · {{DMG_SIZE}} MB</p>
-    <p class="links">
-      <a href="https://github.com/xiezhaoye/muse-panel">GitHub</a> ·
-      <a href="https://github.com/xiezhaoye/muse-panel/releases/latest"><span data-zh>所有版本</span><span data-en>All releases</span></a> ·
-      <a href="https://github.com/xiezhaoye/muse-panel/issues"><span data-zh>反馈问题</span><span data-en>Report an issue</span></a>
-    </p>
-  </section>
-
-  <figure class="shot">
-    <img src="screenshot.jpg" width="2400" height="1356" alt="Muse Panel：左侧分组栏，右侧四个 Muse 账号并排显示">
-    <figcaption data-zh>左侧分组栏 · 右侧多个账号并排，每列显示账号名和额度</figcaption>
-    <figcaption data-en>Group sidebar on the left · accounts side by side, each column showing its name and quota</figcaption>
-  </figure>
-
-  <ul class="features">
-    <li>
-      <h2 data-zh>一个面板管理多个账号</h2>
-      <h2 data-en>Manage multiple accounts in one panel</h2>
-      <ul data-zh>
-        <li>每个账号一列，同时看到、同时使用</li>
-        <li>登录互相隔离，只需登录一次，重启也不掉线</li>
-        <li>账号名居中大字显示，点 ✎ 即可改名</li>
-        <li>每周额度进度条、重置日期和不过期额度一眼看清</li>
-        <li>⚙ 菜单：刷新、休眠以释放内存、删除</li>
-      </ul>
-      <ul data-en>
-        <li>One column per account, all visible and usable at once</li>
-        <li>Separate logins: sign in once and stay signed in across restarts</li>
-        <li>Account names shown large and centered; click ✎ to rename</li>
-        <li>Weekly quota bar, reset date and non-expiring quota at a glance</li>
-        <li>⚙ menu: reload, sleep to free memory, or remove</li>
-      </ul>
-    </li>
-    <li>
-      <h2 data-zh>方便地分组、编辑组</h2>
-      <h2 data-en>Group and edit groups easily</h2>
-      <ul data-zh>
-        <li>左侧分组栏，点击即可切换</li>
-        <li>右键组名即可编辑或删除，删除前会确认</li>
-        <li>拖动组名排序；把列头拖到组名上即可移组</li>
-        <li>每个组有固定颜色的竖条，一眼区分</li>
-        <li>分组栏可拖宽，也能收起成一条细条</li>
-      </ul>
-      <ul data-en>
-        <li>Group sidebar on the left; click a group to switch</li>
-        <li>Right-click a group to rename or delete it, with confirmation</li>
-        <li>Drag groups to reorder; drop a column header on a group to move the account</li>
-        <li>A fixed color bar on each group makes them easy to tell apart</li>
-        <li>Resize the sidebar or collapse it into a thin strip</li>
-      </ul>
-    </li>
-  </ul>
-
-  <section class="notice">
-    <h2 data-zh>第一次打开</h2>
-    <h2 data-en>First launch</h2>
-    <ol data-zh>
-      <li>打开下载的 <code>.dmg</code>，把 Muse Panel 拖进「应用程序」。</li>
-      <li>安装包未经 Apple 公证：在 Finder 里右键 Muse Panel →「打开」，再点「打开」；或到「系统设置 → 隐私与安全性」点「仍要打开」。</li>
-      <li>也可以在终端执行：<code>xattr -dr com.apple.quarantine "/Applications/Muse Panel.app"</code></li>
-    </ol>
-    <ol data-en>
-      <li>Open the downloaded <code>.dmg</code> and drag Muse Panel into Applications.</li>
-      <li>The app isn't notarized by Apple: right-click Muse Panel in Finder → Open and confirm, or use System Settings → Privacy &amp; Security → Open Anyway.</li>
-      <li>Or run: <code>xattr -dr com.apple.quarantine "/Applications/Muse Panel.app"</code></li>
-    </ol>
-  </section>
-
-  <footer>
-    <p data-zh>Muse Panel 是个人开发的第三方工具，与 Meta 及 Muse 官方无关。所有数据只保存在你的电脑上。MIT 协议开源。</p>
-    <p data-en>Muse Panel is an independent third-party tool, not affiliated with Meta or Muse. All data stays on your Mac. Open source under the MIT license.</p>
-  </footer>
+<body><a class="skip" href="#main"><span data-zh>跳转到正文</span><span data-en>Skip to content</span></a>
+<header class="nav"><div class="nav-inner"><a class="brand" href="#main" aria-label="Muse Panel"><img src="logo.svg" width="34" height="34" alt=""><span>Muse Panel</span></a><nav class="nav-links" aria-label="Main navigation"><a class="nav-features" href="#features"><span data-zh>功能</span><span data-en>Features</span></a><a class="nav-extra" href="#faq"><span data-zh>常见问题</span><span data-en>FAQ</span></a><a class="nav-repo" href="https://github.com/xiezhaoye/muse-panel">GitHub ↗</a><div class="lang" role="group" aria-label="Language"><button type="button" data-set-lang="zh-CN" aria-pressed="true">中文</button><button type="button" data-set-lang="en" aria-pressed="false">English</button></div><a class="nav-download" href="https://www.xiezhaoye.site/"><span data-zh>全部项目</span><span data-en>All projects</span></a></nav></div></header>
+<main id="main"><section class="hero wrap">
+<p class="eyebrow"><span data-zh>为多个 Muse 账号而做 · 免费 · MIT 开源</span><span data-en>Made for multiple Muse accounts · Free & open source</span></p>
+<h1><span data-zh>多个 Muse 账号。<br><span class="accent-line">一个从容的窗口。</span></span><span data-en>More Muse accounts.<br><span class="accent-line">One calm workspace.</span></span></h1>
+<p class="lead"><span data-zh>每个账号一列，登录各自独立。<br>把账号分好组，把额度看清楚，把来回切换留在过去。</span><span data-en>One column per account. Separate sign-ins.<br>Organize your accounts, see their quotas, and spend less time switching.</span></p>
+<div class="actions"><a class="button primary" href="{{DMG_URL}}" download><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M5 16v4h14v-4"/></svg><span data-zh>下载 macOS 版</span><span data-en>Download for Mac</span></a><a class="button secondary" href="https://github.com/xiezhaoye/muse-panel"><span data-zh>在 GitHub 查看</span><span data-en>View on GitHub</span> ↗</a></div>
+<p class="meta">Muse Panel {{VERSION}} · Apple Silicon · {{DMG_SIZE}} MB</p>
+<figure class="hero-figure"><a class="screenshot-link " href="screenshot.jpg" data-preview><img src="screenshot.jpg" width="2400" height="1356" alt="Muse Panel：左侧分组，右侧多个独立账号与额度并排显示" data-alt-zh="Muse Panel：左侧分组，右侧多个独立账号与额度并排显示" data-alt-en="Muse Panel with groups on the left and independent accounts and quotas side by side" fetchpriority="high"></a><figcaption class="caption"><span><span data-zh>账号、分组与额度，都在眼前。</span><span data-en>Accounts, groups and quotas. All in view.</span></span><span class="caption-action"><span data-zh>点击查看大图</span><span data-en>Click to enlarge</span> ↗</span></figcaption></figure>
+<div class="capabilities"><span><span data-zh>独立登录会话</span><span data-en>Separate sessions</span></span><span><span data-zh>拖动分组与排序</span><span data-en>Drag to organize</span></span><span><span data-zh>额度一眼看清</span><span data-en>Quotas at a glance</span></span><span><span data-zh>配置保存在本机</span><span data-en>Local configuration</span></span></div>
+</section>
+<section class="section" id="features"><div class="wrap split"><div><h2><span data-zh>不用来回登录。<br>也不用来回切换。</span><span data-en>Less signing in.<br>Less switching around.</span></h2><p class="section-lead"><span data-zh>一个窗口，容纳不同账号的工作。每一列独立运行，当前账号是谁、还有多少额度，一眼就知道。</span><span data-en>Bring your accounts into one window. Each column runs independently, with a clear name and quota information at the top.</span></p></div><div class="feature-list">
+<article><h3><span data-zh>每个账号，各自登录。</span><span data-en>An independent session for every account.</span></h3><p><span data-zh>独立的 Cookie 和存储，账号之间互不干扰。登录状态保存在本机，重启后继续使用；服务要求重新登录时，仍按 Muse 的流程操作。</span><span data-en>Each account has its own cookies and storage. Sessions are kept locally across restarts; if Muse requires you to sign in again, follow its normal login flow.</span></p></article>
+<article><h3><span data-zh>额度，放在看得见的位置。</span><span data-en>Keep quotas in sight.</span></h3><p><span data-zh>列头显示每周已用额度、重置时间与不过期额度。可以手动刷新，也会定时更新，减少反复打开账号设置。</span><span data-en>Weekly usage, reset time and non-expiring quota appear in the column header. Refresh manually or let scheduled checks keep them up to date.</span></p></article>
+<article><h3><span data-zh>名字好认，顺序随手调整。</span><span data-en>Make every column feel familiar.</span></h3><p><span data-zh>给账号起一个好认的名字，拖动列头调整先后。刷新、休眠和移除账号，也都在列菜单里。</span><span data-en>Rename accounts for quick recognition and drag their headers to reorder them. Reload, sleep and remove controls live in each column menu.</span></p></article>
+</div></div></section>
+<section class="section soft"><div class="wrap split"><div><h2><span data-zh>按事情分组。<br>切换，不打断思路。</span><span data-en>Group by what matters.<br>Stay in your flow.</span></h2><p class="section-lead"><span data-zh>把一起用的账号放在一起。工作、项目或日常，分组名由你决定。</span><span data-en>Keep related accounts together. Work, a project or everyday use: you choose the groups.</span></p></div><div class="feature-list">
+<article><h3><span data-zh>整理起来，很直观。</span><span data-en>Organization that feels natural.</span></h3><p><span data-zh>新建组、改名、拖动排序；把账号列头拖到组名上，就能移入对应分组。分组栏可以调宽，也能收起。</span><span data-en>Create and rename groups, drag to reorder them, and move an account by dropping its column header onto a group. Resize or collapse the sidebar as needed.</span></p></article>
+<article><h3><span data-zh>不用的账号，先休息。</span><span data-en>Let idle accounts rest.</span></h3><p><span data-zh>隐藏分组降低活动频率，不常用的账号可以休眠以释放页面内存。需要时，再回到原来的账号继续。</span><span data-en>Hidden groups reduce background activity. Put an unused account to sleep to release its page memory, then bring it back when you need it.</span></p></article>
+</div></div></section>
+<section class="section"><div class="wrap split"><div><h2><span data-zh>从第一个账号，<br>开始整理。</span><span data-en>Start with one account.<br>Build your workspace.</span></h2><p class="section-lead"><span data-zh>沿用你自己的 Muse 账号与使用习惯。Muse Panel 做的，是把窗口整理好。</span><span data-en>Use your own Muse accounts as usual. Muse Panel brings their windows together.</span></p></div><ol class="steps">
+<li><h3><span data-zh>添加账号，登录 Muse。</span><span data-en>Add an account and sign in.</span></h3><p><span data-zh>点分组栏底部的圆形加号，在新出现的列中完成登录。</span><span data-en>Click the round plus button below the groups and sign in to Muse in the new column.</span></p></li>
+<li><h3><span data-zh>起个好认的名字。</span><span data-en>Give it a useful name.</span></h3><p><span data-zh>点击列头的编辑图标，区分不同用途的账号。</span><span data-en>Use the edit icon in the header to name accounts by their purpose.</span></p></li>
+<li><h3><span data-zh>分组，排成顺手的次序。</span><span data-en>Group and arrange your accounts.</span></h3><p><span data-zh>新建分组，拖入相关账号，再按使用习惯调整顺序。</span><span data-en>Create groups, move related accounts into them, and arrange them in the order you prefer.</span></p></li>
+</ol></div></section>
+<section class="section" id="faq"><div class="wrap split"><div><h2><span data-zh>开始之前，<br>你可能想知道。</span><span data-en>A few things<br>before you begin.</span></h2></div><div class="faq">
+<details><summary><span data-zh>需要什么电脑？</span><span data-en>Which Macs are supported?</span></summary><p><span data-zh>目前提供 Apple Silicon（M1 及更新）Mac 的安装包。下载 DMG，将 Muse Panel 拖入“应用程序”后打开。</span><span data-en>The current download is for Apple silicon Macs (M1 and later). Open the DMG and drag Muse Panel into Applications.</span></p></details>
+<details><summary><span data-zh>第一次打开被 macOS 拦截怎么办？</span><span data-en>What if macOS blocks the first launch?</span></summary><p><span data-zh>当前安装包未经 Apple 公证。确认来源后，按系统提示在“系统设置 → 隐私与安全性”中选择“仍要打开”。</span><span data-en>The current build is not notarized by Apple. After verifying its source, follow the system prompt and choose Open Anyway in System Settings → Privacy & Security.</span></p></details>
+<details><summary><span data-zh>需要另外购买 Muse 服务吗？</span><span data-en>Is Muse service included?</span></summary><p><span data-zh>Muse Panel 免费使用，MIT 协议开源。你需要使用自己的 Muse 账号；Muse 服务的额度、订阅及收费仍由 Muse 决定。</span><span data-en>Muse Panel is free and MIT-licensed. Use your own Muse accounts; quotas, subscriptions and pricing for the Muse service are determined by Muse.</span></p></details>
+<details><summary><span data-zh>账号和数据保存在哪里？</span><span data-en>Where are sessions and data kept?</span></summary><p><span data-zh>分组、账号名称与登录会话保存在你的 Mac 上，Muse Panel 不收集使用数据。你在 Muse 中的操作仍会连接 Muse 服务，并受其数据政策约束。</span><span data-en>Group settings, account names and login sessions are stored on your Mac. Muse Panel does not collect usage data. Activity within Muse still connects to the Muse service and follows its data policies.</span></p></details>
+<details><summary><span data-zh>额度显示不更新怎么办？</span><span data-en>What if a quota does not refresh?</span></summary><p><span data-zh>先尝试手动刷新，并确认对应账号已登录。额度信息依赖 Muse 页面提供的内容；如果页面结构变化导致读取失败，可以到 GitHub 反馈。</span><span data-en>Try a manual refresh and check that the account is signed in. Quota information depends on what the Muse page exposes; if a page change breaks it, report the issue on GitHub.</span></p></details>
+</div></div></section>
+<section class="download-section" id="download"><div class="wrap"><img src="logo.svg" width="72" height="72" alt="Muse Panel"><h2><span data-zh>让账号各就各位。</span><span data-en>A place for every account.</span></h2><p><span data-zh>给你的 Mac，一个清楚的多账号工作台。</span><span data-en>A clearer home for your Muse accounts on Mac.</span></p><div class="actions"><a class="button primary" href="{{DMG_URL}}" download><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M5 16v4h14v-4"/></svg><span data-zh>下载 Muse Panel {{VERSION}}</span><span data-en>Download Muse Panel {{VERSION}}</span></a><a class="button secondary" href="https://github.com/xiezhaoye/muse-panel"><span data-zh>GitHub 项目</span><span data-en>GitHub project</span> ↗</a></div><p class="meta">Apple Silicon · {{DMG_SIZE}} MB · MIT</p><a class="text-link" href="https://github.com/xiezhaoye/muse-panel/releases/latest"><span data-zh>查看版本与更新记录</span><span data-en>View releases and updates</span> ↗</a></div></section>
 </main>
-<script>
-(function () {
-  var root = document.documentElement;
-  function set(lang) {
-    root.lang = lang;
-    document.querySelectorAll('[data-set-lang]').forEach(function (b) {
-      b.setAttribute('aria-pressed', String(b.getAttribute('data-set-lang') === lang));
-    });
-    try { localStorage.setItem('musepanel-lang', lang); } catch (e) {}
+<footer class="wrap footer"><a class="brand" href="#main" aria-label="Muse Panel"><img src="logo.svg" width="26" height="26" alt=""><span>Muse Panel</span></a><div class="footer-copy"><p><span data-zh>由 xiezhaoye 开发。Muse Panel 是个人开发的第三方工具，与 Meta 及 Muse 官方无关，也未获得其认可或背书。</span><span data-en>Created by xiezhaoye. Muse Panel is an independent third-party tool, not affiliated with or endorsed by Meta or Muse.</span></p></div><nav aria-label="Footer"><a href="https://www.xiezhaoye.site/projects/"><span data-zh>全部项目</span><span data-en>All projects</span></a><a href="https://github.com/xiezhaoye/muse-panel">GitHub</a><a href="https://github.com/xiezhaoye/muse-panel/issues"><span data-zh>反馈问题</span><span data-en>Feedback</span></a><a href="https://github.com/xiezhaoye/muse-panel/blob/main/LICENSE">MIT</a></nav></footer>
+<dialog id="preview" aria-label="Image preview"><button class="preview-close" type="button"><span data-zh>关闭大图</span><span data-en>Close preview</span> ×</button><img alt=""><p></p></dialog><script>
+(() => {
+  function setLanguage(value) {
+    const lang = value === 'en' ? 'en' : 'zh-CN';
+    document.documentElement.lang = lang;
+    document.querySelectorAll('[data-set-lang]').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.setLang === lang)));
+    document.querySelectorAll('[data-alt-zh]').forEach(image => {image.alt = lang === 'en' ? image.dataset.altEn : image.dataset.altZh;});
+    document.title = lang === 'en' ? 'Muse Panel · Multiple Muse accounts, one window' : 'Muse Panel · 多个 Muse 账号，一个从容的窗口';
+    try {localStorage.setItem('musepanel-lang', lang);} catch {}
   }
-  var saved = null;
-  try { saved = localStorage.getItem('musepanel-lang'); } catch (e) {}
-  set(saved || (/^zh/i.test(navigator.language || '') ? 'zh-CN' : 'en'));
-  document.querySelectorAll('[data-set-lang]').forEach(function (b) {
-    b.addEventListener('click', function () { set(b.getAttribute('data-set-lang')); });
+  let saved;
+  try {saved = localStorage.getItem('musepanel-lang');} catch {}
+  setLanguage(['en','zh-CN'].includes(saved) ? saved : (/^zh/i.test(navigator.language || '') ? 'zh-CN' : 'en'));
+  document.querySelectorAll('[data-set-lang]').forEach(button => button.addEventListener('click', () => setLanguage(button.dataset.setLang)));
+})();
+
+(() => {
+  const dialog = document.querySelector('#preview');
+  const image = dialog.querySelector('img');
+  let trigger = null;
+  document.querySelectorAll('[data-preview]').forEach(link => link.addEventListener('click', event => {
+    if (!dialog.showModal) return;
+    event.preventDefault(); trigger = link;
+    image.src = link.href; image.alt = link.querySelector('img').alt;
+    dialog.querySelector('p').textContent = image.alt;
+    dialog.showModal();
+  }));
+  dialog.querySelector('button').addEventListener('click', () => dialog.close());
+  dialog.addEventListener('click', event => {
+    if (event.target !== dialog) return;
+    const rect = dialog.getBoundingClientRect();
+    if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) dialog.close();
   });
+  dialog.addEventListener('close', () => trigger?.focus({preventScroll:true}));
 })();
 </script>
 </body>
