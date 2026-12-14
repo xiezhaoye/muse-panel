@@ -1,9 +1,9 @@
 {
-  "version": "0.3.1",
-  "date": "2026-12-13",
-  "dmgFile": "MusePanel_0.3.1_arm64.dmg",
+  "version": "0.3.4",
+  "date": "2026-12-14",
+  "dmgFile": "MusePanel_0.3.4_arm64.dmg",
   "dmgSizeMB": 113,
-  "zipFile": "MusePanel_0.3.1_arm64.zip",
-  "zipSizeBytes": 117470579,
-  "zipSha256": "cab9669a408d53d5affdc462dd049f438f97091ae2a233b839c4ef7a2394f5e7"
+  "zipFile": "MusePanel_0.3.4_arm64.zip",
+  "zipSizeBytes": 117473424,
+  "zipSha256": "0e5b1da69d28adf07b2a9ac040dfd2d7a93b2e86379e3f23fbffac9a51774706"
 }
