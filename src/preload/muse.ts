@@ -1,5 +1,4 @@
 import { ipcRenderer } from 'electron'
-import { readUsageInPage } from '../shared/usage-read'
 import type { AccountStatus, Rules } from '../shared/types'
 
 // 注入到每个 muse.ai webview（隔离世界，沙箱）。职责：
@@ -176,17 +175,6 @@ document.addEventListener(
 )
 ipcRenderer.on('muse:inject', (_e, job) => void inject(job))
 ipcRenderer.on('muse:report', () => report(true))
-
-// 借这一列现成的页面读额度：不用另开窗口，也不会碰用户正在看的界面
-ipcRenderer.on('muse:readUsage', async (_e, job: { id: string; rules: Rules['usage'] }) => {
-  let r: { raw?: string; bars?: number[]; error?: string }
-  try {
-    r = await readUsageInPage(job.rules, 8000)
-  } catch (e) {
-    r = { error: String(e) }
-  }
-  ipcRenderer.sendToHost('muse:usage', { id: job.id, ...r })
-})
 
 // 轮询频率跟着可见性走：当前组 3 秒一次；不在当前组（整列 display:none）20 秒一次。
 // 隐藏时 Chromium 只会压 rAF，JS 定时器照跑，所以这里要自己降频 —— 8 个号空闲时的 CPU 大头就在这。

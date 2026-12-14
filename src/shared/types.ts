@@ -5,6 +5,8 @@ export interface Usage {
   extraPercent: number | null // 额外额度已用 %
   resetText: string | null // "10月17日"
   extraText: string | null // 额外额度剩余，如 "20 亿个词元"
+  extraBalance?: number | null // 面板给的剩余计数（≈词元数/25，仅存档，不直接展示）
+  extraTotal?: number | null // 面板给的额度总量计数（同上）
   raw: string | null
   updatedAt: number | null
   error?: string | null
@@ -120,13 +122,12 @@ export const DEFAULT_RULES: Rules = {
 
 // 重置提示：若手填了 resetDate（YYYY-MM-DD），按 7 天为周期固定 resetTime（默认 00:00）推算下一次重置时间并倒推剩余时间；
 // 否则沿用抓到的 resetText（如 "10月17日"）+ 手填的 resetTime → "10月17日14点30分重置"
-function nextWeeklyReset(resetDate: string, resetTime?: string, now = Date.now()): Date | null {
-  const dm = resetDate.match(/^(\d{4})-(\d{2})-(\d{2})$/)
-  if (!dm) return null
+/** 某个「重置发生时刻」按 7 天周期滚到未来最近一次（时刻沿用 resetTime） */
+export function rollWeeklyToFuture(from: Date, resetTime?: string, now = Date.now()): Date {
   const tm = resetTime?.match(/^(\d{1,2}):(\d{2})$/)
   const h = tm ? Number(tm[1]) : 0
   const min = tm ? Number(tm[2]) : 0
-  const target = new Date(Number(dm[1]), Number(dm[2]) - 1, Number(dm[3]), h, min, 0, 0)
+  const target = new Date(from.getFullYear(), from.getMonth(), from.getDate(), h, min, 0, 0)
   if (target.getTime() <= now) {
     const weeks = Math.floor((now - target.getTime()) / (7 * 86_400_000)) + 1
     target.setDate(target.getDate() + weeks * 7)
@@ -134,6 +135,82 @@ function nextWeeklyReset(resetDate: string, resetTime?: string, now = Date.now()
     target.setHours(h, min, 0, 0)
   }
   return target
+}
+
+function nextWeeklyReset(resetDate: string, resetTime?: string, now = Date.now()): Date | null {
+  const dm = resetDate.match(/^(\d{4})-(\d{2})-(\d{2})$/)
+  if (!dm) return null
+  return rollWeeklyToFuture(new Date(Number(dm[1]), Number(dm[2]) - 1, Number(dm[3])), resetTime, now)
+}
+
+/** Date → "YYYY-MM-DD"（本地时区） */
+export function isoDate(d: Date): string {
+  const p = (n: number): string => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
+}
+
+/**
+ * 把 muse 页面上的重置日期文案解析成日期（本地 00:00）。
+ * 支持「12月18日」「2026年12月18日」「Dec 18」「12/18」；只有日期没有年份时取最近的未来那一天。
+ */
+export function parseResetDateText(text: string | null | undefined, now = Date.now()): Date | null {
+  if (!text) return null
+  const s = text.replace(/\u00a0/g, ' ').trim()
+  if (!s) return null
+  const today = new Date(now)
+  today.setHours(0, 0, 0, 0)
+  // 页面只给「几月几日」，年份按离今天最近的年头取：偏上半年那种（如 1月3日 之于 12月30日）
+  // 自动算到明年。注意不能因为"已经过去"就加一年 —— 数据可能是滞后的，滚动交给 rollWeeklyToFuture。
+  const pick = (month: number, day: number): Date | null => {
+    if (!(month >= 1 && month <= 12) || !(day >= 1 && day <= 31)) return null
+    let d = new Date(today.getFullYear(), month - 1, day, 0, 0, 0, 0)
+    if (d.getDate() !== day) return null // 2月30日之类
+    const diffDays = (d.getTime() - today.getTime()) / 86_400_000
+    if (diffDays < -180) d = new Date(today.getFullYear() + 1, month - 1, day, 0, 0, 0, 0)
+    else if (diffDays > 180) d = new Date(today.getFullYear() - 1, month - 1, day, 0, 0, 0, 0)
+    return d
+  }
+  let m = s.match(/(\d{4})\s*[年/-]\s*(\d{1,2})\s*[月/-]\s*(\d{1,2})/)
+  if (m) return pick(Number(m[2]), Number(m[3]))
+  m = s.match(/(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]/)
+  if (m) return pick(Number(m[1]), Number(m[2]))
+  const months = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec']
+  m = s.match(/([A-Za-z]{3,9})\.?\s+(\d{1,2})/)
+  if (m) {
+    const idx = months.indexOf(m[1].slice(0, 3).toLowerCase())
+    if (idx >= 0) return pick(idx + 1, Number(m[2]))
+  }
+  m = s.match(/\b(\d{1,2})\/(\d{1,2})\b/)
+  if (m) return pick(Number(m[1]), Number(m[2]))
+  return null
+}
+
+const DAY_MS = 86_400_000
+
+/**
+ * 用页面抓到的重置日期校准「重置日期」这一项，返回需要写回的新值（YYYY-MM-DD）。
+ *
+ * - 还没填过 → 直接用页面日期补上（顺带回填到设置里的日期输入框）
+ * - 填过但不一致 → 以页面为准改掉；相差 <1 天不动，避免页面缓存导致的抖动
+ * - 一致 / 页面日期解析不出来 → 返回 null，不做任何修改
+ *
+ * 时刻（resetTime）永远是用户自己设的，这里不碰。
+ */
+export function reconcileResetAnchor(
+  resetDate: string | undefined,
+  resetTime: string | undefined,
+  scrapedText: string | null | undefined,
+  now = Date.now()
+): string | null {
+  const page = parseResetDateText(scrapedText, now)
+  if (!page) return null
+  const theirs = rollWeeklyToFuture(page, resetTime, now)
+  const anchor = isoDate(theirs)
+  if (!resetDate) return anchor
+  const mine = nextWeeklyReset(resetDate, resetTime, now)
+  if (!mine) return anchor // 填的格式不对，用页面的覆盖
+  if (Math.abs(theirs.getTime() - mine.getTime()) < DAY_MS) return null
+  return anchor
 }
 
 export function resetLabel(
@@ -144,6 +221,15 @@ export function resetLabel(
 ): string | null {
   if (resetDate) {
     const target = nextWeeklyReset(resetDate, resetTime, now)
+    if (target && !resetTime?.match(/^(\d{1,2}):(\d{2})$/)) {
+      // 只有日期没有时刻：按日历天数说，别编造小时数
+      const d0 = new Date(now)
+      d0.setHours(0, 0, 0, 0)
+      const d1 = new Date(target)
+      d1.setHours(0, 0, 0, 0)
+      const days = Math.round((d1.getTime() - d0.getTime()) / 86_400_000)
+      return days <= 0 ? '今天重置' : days === 1 ? '明天重置' : `${days}天后重置`
+    }
     if (target) {
       const diffMs = target.getTime() - now
       const totalMin = Math.floor(diffMs / 60_000)
@@ -187,6 +273,14 @@ export function defaultConfig(): AppConfig {
     accounts: {},
     rules: DEFAULT_RULES
   }
+}
+
+/** 词元数量 → 紧凑写法：1240000000 → 「12.4 亿」，307000000 → 「3.07 亿」 */
+export function formatTokens(n: number | null | undefined): string | null {
+  if (n == null || !Number.isFinite(n)) return null
+  if (n >= 1e8) return `${Number((n / 1e8).toFixed(2))} 亿`
+  if (n >= 1e4) return `${Number((n / 1e4).toFixed(1))} 万`
+  return String(n)
 }
 
 /** 「3 小时前」这类相对时间，用来提示额度数据的陈旧程度 */

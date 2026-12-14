@@ -167,14 +167,17 @@ export function AccountColumn(p: Props): React.JSX.Element {
         wv.send('muse:visibility', visibleRef.current)
       } else if (channel === 'muse:status') registry.setStatus(a.id, args[0] as AccountStatus)
       else if (channel === 'muse:injected') registry.resolveInjected(args[0] as { id: string; ok: boolean; error?: string })
-      else if (channel === 'muse:usage') registry.resolveUsage(args[0] as { id: string; raw?: string; bars?: number[]; error?: string })
     }
     const onDomReady = (): void => {
       registry.setReady(a.id, true)
       wv.send('muse:rules', rulesRef.current)
       setLoaded(true)
     }
-    const onStart = (): void => {
+    // 只有主框架导航才把页面标记为「未就绪」；页面里的 iframe（广告/埋点）一直在跳转，
+    // 之前没区分会导致就绪状态被反复打回 false，额度刷新一直落到离屏窗口那条慢路径。
+    const onStart = (e: Event): void => {
+      const d = e as unknown as { isMainFrame?: boolean }
+      if (d.isMainFrame === false) return
       registry.setReady(a.id, false)
       setLoaded(false)
     }

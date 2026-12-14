@@ -59,6 +59,8 @@ export function App(): React.JSX.Element {
   const [cfg, setCfg] = useState<AppConfig | null>(null)
   const [musePreload, setMusePreload] = useState('')
   const [statuses, setStatuses] = useState<Record<string, AccountStatus>>({})
+  const statusesRef = useRef<Record<string, AccountStatus>>({})
+  statusesRef.current = statuses
   const [mounted, setMounted] = useState<Set<string>>(new Set())
   const mountedRef = useRef<Set<string>>(mounted)
   mountedRef.current = mounted
@@ -206,8 +208,8 @@ export function App(): React.JSX.Element {
     if (live) {
       setUsageState((m) => ({ ...m, [id]: 'running' }))
       try {
-        const r = await registry.readUsage(id, cfgRef.current!.rules.usage)
-        if (r.raw) after = await window.panel.saveUsage(id, r.raw, r.bars)
+        const r = await window.panel.readUsageLive(id)
+        if (r.raw || r.structured) after = await window.panel.saveUsage(id, r.raw, r.bars, r.structured)
         else error = r.error ?? '读取失败'
       } finally {
         setUsageState((m) => {
@@ -258,8 +260,9 @@ export function App(): React.JSX.Element {
       const key = hourKey(now)
       if (key === lastKey) return
       lastKey = key
+      // 正在输入（输入框里有没发出的草稿）的账号跳过，别打断打字
       const ids = Object.values(cfgRef.current?.accounts ?? {})
-        .filter((a) => !a.sleeping)
+        .filter((a) => !a.sleeping && !statusesRef.current[a.id]?.draft)
         .map((a) => a.id)
       void (async () => {
         for (const id of ids) await refreshUsage(id)

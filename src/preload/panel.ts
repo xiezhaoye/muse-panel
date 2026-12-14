@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type { AppConfig, ProcMetric, Usage } from '../shared/types'
+import type { UsageReadResult, UsageStructured } from '../shared/usage-read'
 
 const CHANNELS = ['config:changed', 'usage:state', 'update:progress'] as const
 type Channel = (typeof CHANNELS)[number]
@@ -16,9 +17,15 @@ const api = {
   musePreload: () => ipcRenderer.invoke('paths:musePreload'),
   // 冷路径：账号页面没在跑，主进程开离屏窗口读（约 7 秒）
   refreshUsage: (id: string): Promise<{ usage: Usage | null; error: string | null; ms: number }> => ipcRenderer.invoke('usage:refresh', id),
-  // 热路径：preload 已在常驻页面里读完了，交回来落盘
-  saveUsage: (id: string, raw: string | undefined, bars?: number[]): Promise<Usage | null> =>
-    ipcRenderer.invoke('usage:save', id, raw, bars),
+  // 热路径：在已加载的账号页面里读（不开新窗口，面板遮着读、读完关掉）
+  readUsageLive: (id: string): Promise<UsageReadResult> => ipcRenderer.invoke('usage:readLive', id),
+  // 读完了把结构化结果落盘
+  saveUsage: (
+    id: string,
+    raw: string | undefined,
+    bars?: number[],
+    structured?: UsageStructured
+  ): Promise<Usage | null> => ipcRenderer.invoke('usage:save', id, raw, bars, structured),
   // 开发面板：把 webContentsId 报给主进程，好在内存表里对上账号名
   reportWebContentsId: (accountId: string, wcId: number) => ipcRenderer.send('diag:wcId', accountId, wcId),
   metrics: (): Promise<ProcMetric[]> => ipcRenderer.invoke('diag:metrics'),

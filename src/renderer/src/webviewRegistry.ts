@@ -22,13 +22,7 @@ interface Entry {
 
 const entries = new Map<string, Entry>()
 const waiters = new Map<string, (r: { ok: boolean; error?: string }) => void>()
-const usageWaiters = new Map<string, (r: UsageAnswer) => void>()
 
-export interface UsageAnswer {
-  raw?: string
-  bars?: number[]
-  error?: string
-}
 const statusListeners = new Set<(id: string, s: AccountStatus) => void>()
 let seq = 0
 
@@ -81,29 +75,6 @@ export const registry = {
       })
       e.el.send('muse:inject', { id: jobId, text, send, append })
     })
-  },
-  /** 借这一列现成的页面读额度；页面没就绪时立刻失败，由调用方回落到离屏窗口 */
-  readUsage(id: string, rules: Rules['usage'], timeoutMs = 40_000): Promise<UsageAnswer> {
-    const e = entries.get(id)
-    if (!e || !e.ready) return Promise.resolve({ error: '该账号页面未就绪' })
-    const jobId = `u${Date.now()}-${++seq}`
-    return new Promise((resolve) => {
-      const timer = setTimeout(() => {
-        usageWaiters.delete(jobId)
-        resolve({ error: '读取超时' })
-      }, timeoutMs)
-      usageWaiters.set(jobId, (r) => {
-        clearTimeout(timer)
-        resolve(r)
-      })
-      e.el.send('muse:readUsage', { id: jobId, rules })
-    })
-  },
-  resolveUsage(r: UsageAnswer & { id: string }): void {
-    const w = usageWaiters.get(r.id)
-    if (!w) return
-    usageWaiters.delete(r.id)
-    w({ raw: r.raw, bars: r.bars, error: r.error })
   },
   resolveInjected(r: { id: string; ok: boolean; error?: string }): void {
     const w = waiters.get(r.id)

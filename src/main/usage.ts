@@ -2,7 +2,8 @@ import { app, BrowserWindow } from 'electron'
 import { appendFileSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { getConfig, updateConfig } from './config'
-import { parseUsage, usageScrapeScript } from '../shared/usage-read'
+import { reconcileResetAnchor } from '../shared/types'
+import { parseUsage, usageScrapeScript, type UsageStructured } from '../shared/usage-read'
 import type { Usage } from '../shared/types'
 
 // 额度在 muse.ai 的 设置 → 使用情况 里，没有可直接调用的接口（数据走加密长连接）。
@@ -66,6 +67,11 @@ async function pump(): Promise<void> {
   void pump()
 }
 
+/** 额度读取日志（主进程两条路共用），调试时 tail ~/Library/Logs/Muse Panel/usage.log */
+export function appendUsageLog(entry: Record<string, unknown>): void {
+  log(entry)
+}
+
 function log(entry: Record<string, unknown>): void {
   try {
     const dir = app.getPath('logs')
@@ -75,15 +81,48 @@ function log(entry: Record<string, unknown>): void {
 }
 
 /** 把一次读取结果写进配置并返回最新的 usage（两条路共用） */
-export function saveUsage(accountId: string, raw: string | undefined, bars: number[] = []): Usage | null {
+export function saveUsage(
+  accountId: string,
+  raw: string | undefined,
+  bars: number[] = [],
+  structured?: UsageStructured
+): Usage | null {
   const acc = getConfig().accounts[accountId]
   if (!acc) return null
   updateConfig((c) => {
     const a = c.accounts[accountId]
     if (!a) return
-    if (raw) a.usage = { ...parseUsage(raw, bars), raw, updatedAt: Date.now(), error: null }
-    else a.usage = { ...a.usage, error: friendly('读取失败') } // 失败不覆盖旧值
+    if (raw || structured) {
+      // 面板 props 读到的数值最准；缺的字段用文字解析兜底
+      const parsed = raw ? parseUsage(raw, bars) : { weeklyPercent: null, extraPercent: null, resetText: null, extraText: null }
+      a.usage = {
+        ...parsed,
+        weeklyPercent: structured?.weeklyPercent ?? parsed.weeklyPercent,
+        extraPercent: structured?.extraPercent ?? parsed.extraPercent,
+        resetText: (structured?.resetText ?? parsed.resetText)?.replace(/\u00a0/g, ' ') ?? null,
+        extraText: (structured?.extraText ?? parsed.extraText)?.replace(/\u00a0/g, ' ') ?? null,
+        extraBalance: structured?.extraBalance ?? null,
+        extraTotal: structured?.extraTotal ?? null,
+        raw: raw ?? null,
+        updatedAt: Date.now(),
+        error: null
+      }
+    } else {
+      a.usage = { ...a.usage, error: friendly('读取失败') } // 失败不覆盖旧值
+    }
   })
+  // 用页面抓到的重置日期校准手填的 resetDate（页面为准，时刻仍用用户设的）
+  const fresh = getConfig().accounts[accountId]
+  const pageDate = fresh?.usage.resetText ?? null
+  const anchor = reconcileResetAnchor(fresh?.resetDate, fresh?.resetTime, pageDate)
+  if (anchor) {
+    const before = fresh?.resetDate
+    updateConfig((c) => {
+      const a = c.accounts[accountId]
+      if (a) a.resetDate = anchor
+    })
+    log({ account: fresh?.name, resetAlign: { from: before, to: anchor, page: pageDate } })
+  }
   return getConfig().accounts[accountId]?.usage ?? null
 }
 

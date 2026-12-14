@@ -21,9 +21,10 @@ import {
   setConfig,
   updateConfig
 } from './config'
-import { initUsageQueue, refreshUsage, saveUsage, usageQueueState } from './usage'
+import { appendUsageLog, initUsageQueue, refreshUsage, saveUsage, usageQueueState } from './usage'
 import { checkForUpdates, initUpdater, installUpdate, pendingUpdateVersion } from './updater'
 import type { AppConfig } from '../shared/types'
+import { usageScrapeScript, type UsageReadResult, type UsageStructured } from '../shared/usage-read'
 
 // UA 归一化：去掉 Electron/x.y.z 和应用名，网站看到的就是普通 Chrome。
 // 对所有 session（包括每个 persist:muse-* partition）生效。
@@ -206,10 +207,44 @@ function registerIpc(): void {
   // 冷路径：账号页面没在跑时，开离屏窗口读
   ipcMain.handle('usage:refresh', (_e, id: string) => refreshUsage(id))
   // 热路径：渲染层让 preload 在常驻页面里读完了，交回来落盘
-  ipcMain.handle('usage:save', (_e, id: string, raw: string | undefined, bars: number[] | undefined) =>
-    saveUsage(id, raw, bars ?? [])
+  ipcMain.handle(
+    'usage:save',
+    (_e, id: string, raw: string | undefined, bars: number[] | undefined, structured: UsageStructured | undefined) =>
+      saveUsage(id, raw, bars ?? [], structured)
   )
   ipcMain.handle('usage:queueState', () => usageQueueState())
+  // 热路径：在已加载的账号页面里直接读（主世界执行，能读 React fiber；读完自己把面板遮着关掉）
+  ipcMain.handle('usage:readLive', async (_e, accountId: string): Promise<UsageReadResult> => {
+    const wcId = [...wcIdToAccount].find(([, acc]) => acc === accountId)?.[0]
+    const wc = wcId ? webContents.fromId(wcId) : null
+    if (!wc) return { error: '该账号页面未就绪' }
+    const code = usageScrapeScript(getConfig().rules.usage, {
+      readyTimeoutMs: 3000,
+      settleMs: 0,
+      invisible: true
+    })
+    const t0 = Date.now()
+    try {
+      const r = (await wc.executeJavaScript(code)) as UsageReadResult
+      appendUsageLog({
+        account: getConfig().accounts[accountId]?.name,
+        ok: !!r.raw,
+        error: r.error ?? null,
+        ms: Date.now() - t0,
+        via: 'live'
+      })
+      return r
+    } catch (e) {
+      appendUsageLog({
+        account: getConfig().accounts[accountId]?.name,
+        ok: false,
+        error: String(e),
+        ms: Date.now() - t0,
+        via: 'live'
+      })
+      return { error: String(e) }
+    }
+  })
   // 开发者面板：每个页面实际占了多少内存
   ipcMain.on('diag:wcId', (_e, accountId: string, wcId: number) => {
     if (wcId > 0) wcIdToAccount.set(wcId, accountId)
