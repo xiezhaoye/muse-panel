@@ -2,7 +2,7 @@ import { contextBridge, ipcRenderer } from 'electron'
 import type { AppConfig, ProcMetric, Usage } from '../shared/types'
 import type { UsageReadResult, UsageStructured } from '../shared/usage-read'
 
-const CHANNELS = ['config:changed', 'usage:state', 'update:progress'] as const
+const CHANNELS = ['config:changed', 'usage:state', 'update:progress', 'ui:openSettings'] as const
 type Channel = (typeof CHANNELS)[number]
 
 const api = {

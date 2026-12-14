@@ -1,13 +1,12 @@
 // 「读额度」这件事的唯一实现：在 muse 页面里打开设置 → 读「使用情况」那一段。
 //
 // 写成**自包含函数**（不引用模块作用域里的任何东西），这样两种调用方式共用同一份逻辑：
-//   1. preload 直接调用 → 读已经在跑的那个常驻页面，零额外进程、几乎瞬时；
-//   2. 主进程对未加载/休眠的账号开离屏窗口，用 usageScrapeScript() 把它拼成字符串
-//      交给 executeJavaScript。
-// muse 改版时只改这里，不会出现「常驻页读法」和「离屏窗口读法」两套选择器。
+//   1. 主进程对已加载的账号，直接在那一页里跑（用完即走，不开新窗口）；
+//   2. 对没加载/休眠的账号开离屏窗口，用 usageScrapeScript() 拼成字符串交给 executeJavaScript。
+// muse 改版时只改这里，不会出现两套选择器。
 //
 // 注意：函数体里只用原生 API，不要用对象展开/外部工具函数 —— 它会被 toString() 序列化。
-// readyTimeoutMs：等页面就绪的上限。离屏窗口是新开页面，需要 30 秒；借常驻列时页面早已就绪，8 秒足够。
+// 必须跑在**页面主世界**：React 挂在 DOM 上的 __reactFiber$ 在隔离世界里看不到。
 
 import type { Rules, Usage } from './types'
 
@@ -18,9 +17,9 @@ export interface UsageStructured {
   extraPercent?: number
   /** 额外额度文案里的「剩余 xxx」 */
   extraText?: string
-  /** 额外额度剩余（词元） */
+  /** 额外额度剩余（面板给的计数，≈词元数/25） */
   extraBalance?: number
-  /** 额外额度总量（词元） */
+  /** 额外额度总量（同上） */
   extraTotal?: number
   /** 重置日期文案，如「12月18日」 */
   resetText?: string
@@ -42,6 +41,8 @@ export interface UsageReadResult {
   bars?: number[]
   /** 从面板 props 里读到的结构化数值（拿不到就用 raw 兜底） */
   structured?: UsageStructured
+  /** 面板是我们开的、但收尾时关不掉（有些布局根本没有关闭按钮） */
+  leftover?: boolean
   error?: string
 }
 
@@ -52,6 +53,7 @@ export async function readUsageInPage(
   const readyTimeoutMs = opts.readyTimeoutMs ?? 30000
   const settleMs = opts.settleMs ?? 2500
   const invisible = opts.invisible === true
+
   const sleep = (ms: number): Promise<void> =>
     new Promise((res) => {
       setTimeout(res, ms)
@@ -103,44 +105,40 @@ export async function readUsageInPage(
     return null
   }
 
-  // 面板本来是不是开着的（用户自己开的就别替他关）
-  const wasOpen = !!findTitle()
-  const prevFocus = document.activeElement as HTMLElement | null
-  if (invisible && !wasOpen) {
-    // 读取期间把设置面板遮住：它确实渲染了，但用户看不见、也点不到
-    if (!document.getElementById('muse-panel-usage-mask')) {
-      const st = document.createElement('style')
-      st.id = 'muse-panel-usage-mask'
-      st.textContent =
-        '[role="dialog"],[data-slot="dialog-content"]{opacity:0 !important;pointer-events:none !important}'
-      ;(document.head || document.documentElement).appendChild(st)
-    }
+  const listDialogs = (): HTMLElement[] =>
+    Array.prototype.slice.call(
+      document.querySelectorAll('[role="dialog"],[data-slot="dialog-content"]')
+    ) as HTMLElement[]
+  // 认「设置面板」的三种长相：能看到分区标题 / 导航首页的那几个词 / 至少两个导航词。
+  // 不依赖「新冒出来的那个」：残留的、上次没关干净的面板也得能用，否则会一路失败。
+  const NAV_WORDS = ['浏览器', '连接器', '钱包', '设备', '法律信息', '退出']
+  const looksSettings = (d: HTMLElement): boolean => {
+    const t = d.innerText || ''
+    return (
+      t.indexOf(r.sectionTitle) >= 0 ||
+      t.indexOf(r.generalTabText) >= 0 ||
+      NAV_WORDS.filter((w) => t.indexOf(w) >= 0).length >= 2
+    )
   }
+  const settingsDialog = (): HTMLElement | null => listDialogs().filter(looksSettings).pop() ?? null
 
-  // ⌘, 打开设置（宽屏布局下设置一打开就是「通用」页，能直接看到「使用情况」）。
-  // 注意：⌘, 只能开不能关，Esc 也关不掉，收尾必须点面板上的关闭按钮。
-  // 页面刚加载时快捷键可能还没注册，所以隔 3 秒重试，最多 6 次。
-  if (settleMs > 0) await sleep(settleMs)
-  let title = findTitle()
-  for (let i = 0; i < 6 && !title; i++) {
-    if (!findTitle()) {
-      const ev = new KeyboardEvent('keydown', { key: ',', code: 'Comma', metaKey: true, bubbles: true })
-      document.dispatchEvent(ev)
-    }
-    title = await waitFor(findTitle, 3000)
-  }
-  if (!title) {
-    if (invisible && !wasOpen) {
-      const st = document.getElementById('muse-panel-usage-mask')
-      if (st) st.remove()
-    }
-    return { error: '打不开设置' }
+  // 面板本来是不是开着的（用户自己开的就别替他关）
+  const wasOpen = !!findTitle() || !!settingsDialog()
+  const prevFocus = document.activeElement as HTMLElement | null
+
+  if (invisible && !wasOpen && !document.getElementById('muse-panel-usage-mask')) {
+    // 读取期间把设置面板遮住：它确实渲染了，但用户看不见、也点不到
+    const st = document.createElement('style')
+    st.id = 'muse-panel-usage-mask'
+    st.textContent =
+      '[role="dialog"],[data-slot="dialog-content"]{opacity:0 !important;pointer-events:none !important}'
+    ;(document.head || document.documentElement).appendChild(st)
   }
 
   // 从进度条往上找 React fiber，直接读面板组件的 props（比解析文字准，还能拿到总额度）
   const readStructured = (): UsageStructured | undefined => {
     try {
-      const leaf = document.querySelector(r.progressBar)
+      const leaf = query(r.progressBar)
       if (!leaf) return undefined
       const fkey = Object.keys(leaf).filter((k) => k.indexOf('__reactFiber$') === 0)[0]
       if (!fkey) return undefined
@@ -174,28 +172,93 @@ export async function readUsageInPage(
     return undefined
   }
 
-  const cleanup = (): void => {
+  // 收尾：面板是我们开的就替用户关掉（⌘, 与 Esc 都关不掉，只能点关闭按钮），去掉遮罩，还焦点。
+  // 有些布局（窄窗口下的「设置页」）根本没有关闭按钮，这时返回 false，交给主进程兜底。
+  const cleanup = (): boolean => {
     try {
       if (!wasOpen) {
-        // 点面板自己的关闭按钮（⌘, 与 Esc 都关不掉）
-        const dialogs = document.querySelectorAll('[role="dialog"],[data-slot="dialog-content"]')
+        const dialogs = listDialogs()
         const dlg = dialogs.length ? dialogs[dialogs.length - 1] : null
         const btn = dlg
-          ? Array.prototype.slice
+          ? (Array.prototype.slice
               .call(dlg.querySelectorAll('button'))
-              .find((b: Element) => /close|关闭/i.test((b.getAttribute('aria-label') || '') + (b.getAttribute('title') || '')))
-          : null
-        if (btn) (btn as HTMLElement).click()
+              .find((b: Element) =>
+                /close|关闭/i.test((b.getAttribute('aria-label') || '') + (b.getAttribute('title') || ''))
+              ) as HTMLElement | undefined)
+          : undefined
+        if (btn) btn.click()
       }
       const st = document.getElementById('muse-panel-usage-mask')
       if (st) st.remove()
       if (prevFocus && typeof prevFocus.focus === 'function' && document.contains(prevFocus)) prevFocus.focus()
+      return !settingsDialog() && !findTitle()
     } catch {
       // 收尾失败不影响已经读到的数据
+      return true
     }
   }
 
-  try {
+  const pressComma = (): void => {
+    const ev = new KeyboardEvent('keydown', { key: ',', code: 'Comma', metaKey: true, bubbles: true })
+    document.dispatchEvent(ev)
+  }
+  // 找「通用」那一项：文字可能被图标/角标拼在一起，所以允许后面有少量杂字符；
+  // 只点看得见的元素（窄布局里那个「返回」是 hidden，点了没用）。
+  const findNavItem = (text: string): HTMLElement | null => {
+    const roots: Element[] = [settingsDialog() ?? document.documentElement, document.documentElement]
+    for (const root of roots) {
+      const els = Array.prototype.slice.call(
+        root.querySelectorAll('button,a,li,div,span,[role="menuitem"],[role="tab"]')
+      ) as HTMLElement[]
+      const hit = els.find((e) => {
+        const t = (e.textContent || '').trim()
+        if (!t || t.length > text.length + 4) return false
+        if (t !== text && t.indexOf(text) !== 0) return false
+        const rect = e.getBoundingClientRect()
+        return rect.width > 0 && rect.height > 0
+      })
+      if (hit) return hit
+    }
+    return null
+  }
+  // 窄布局里子页左上角是「返回」（一个只有图标的按钮，和关闭按钮不同）
+  const backButton = (root: HTMLElement): HTMLElement | null =>
+    (Array.prototype.slice.call(root.querySelectorAll('button')) as HTMLElement[]).find(
+      (b) =>
+        !(b.textContent || '').trim() &&
+        !/close|关闭/i.test((b.getAttribute('aria-label') || '') + (b.getAttribute('title') || '')) &&
+        !!b.querySelector('svg')
+    ) ?? null
+
+  const core = async (): Promise<UsageReadResult> => {
+    // ⌘, 打开设置。页面刚加载时快捷键可能还没注册，重试几次；
+    // 一旦面板冒出来就别再按了（它可能停在别的子页，再按没用）。
+    if (settleMs > 0) await sleep(settleMs)
+    let title = findTitle()
+    for (let i = 0; i < 3 && !title; i++) {
+      pressComma()
+      title = await waitFor(findTitle, 2500)
+      if (!title && settingsDialog()) break
+    }
+
+    // 设置会记住上次停的子页：可能是「导航首页」（通用/浏览器/连接器/钱包…），也可能是某个子页。
+    // 首页 → 直接点「通用」；子页 → 先点返回回到首页，再点「通用」。
+    for (let round = 0; round < 4 && !title; round++) {
+      const dlg = settingsDialog()
+      if (!dlg) break
+      const nav = findNavItem(r.generalTabText)
+      if (nav) {
+        ;(nav.closest('button') || nav).click()
+        title = await waitFor(findTitle, 5000) // 分区是懒加载的，给它久一点
+        if (title) break
+      }
+      const back = backButton(dlg)
+      if (!back) break
+      back.click()
+      await sleep(900)
+    }
+    if (!title) return { error: '打不开设置' }
+
     // 标题出来了，但容器里的数据可能还在加载，最多等 15 秒
     const box: Element | null = findBox() ?? (await waitFor(findBox, 15000))
     if (!box) return { error: '用量数据未加载', structured: readStructured() }
@@ -210,13 +273,22 @@ export async function readUsageInPage(
     const el = box as HTMLElement
     const raw = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim()
     return { raw, bars, structured: readStructured() }
-  } finally {
-    cleanup()
   }
+
+  let result: UsageReadResult = { error: '读取失败' }
+  try {
+    result = await core()
+  } catch (e) {
+    result = { error: String(e) }
+  }
+  const closed = cleanup()
+  // 只有「我们自己开的、又关不掉」才需要主进程兜底；用户自己开着的面板不动它
+  if (!closed && !wasOpen) return { ...result, leftover: true }
+  return result
 }
 
 /**
- * 把读额度这段逻辑拼成一段自执行代码，交给 executeJavaScript / webFrame.executeJavaScript。
+ * 把读额度这段逻辑拼成一段自执行代码，交给 executeJavaScript。
  * 注意必须跑在**页面主世界**：React 挂在 DOM 上的 __reactFiber$ 在隔离世界里看不到。
  */
 export function usageScrapeScript(rules: Rules['usage'], opts: UsageReadOptions = {}): string {

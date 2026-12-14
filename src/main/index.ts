@@ -106,7 +106,21 @@ function createWindow(cfg: AppConfig): void {
 
 function buildMenu(): void {
   const template: Electron.MenuItemConstructorOptions[] = [
-    { role: 'appMenu' },
+    {
+      label: app.name,
+      submenu: [
+        { role: 'about', label: `关于 ${app.name}` },
+        { type: 'separator' },
+        // 设置入口放在标准位置（应用菜单里，⌘,）
+        { label: '设置…', accelerator: 'CmdOrCtrl+,', click: () => send('ui:openSettings') },
+        { type: 'separator' },
+        { role: 'hide', label: `隐藏 ${app.name}` },
+        { role: 'hideOthers', label: '隐藏其他' },
+        { role: 'unhide', label: '全部显示' },
+        { type: 'separator' },
+        { role: 'quit', label: `退出 ${app.name}` }
+      ]
+    },
     { role: 'editMenu' }, // 没有它，webview 里 ⌘C/⌘V 不可用
     {
       label: '面板',
@@ -147,6 +161,9 @@ function send(channel: string, ...args: unknown[]): void {
 
 // webContentsId → 账号名，只用于开发者内存面板（app.getAppMetrics 只给 pid）
 const wcIdToAccount = new Map<number, string>()
+
+// 这些账号的页面读完之后关不掉设置面板，改用离屏窗口读（重启应用后重试热路径）
+const liveBlocked = new Set<string>()
 
 interface MetricRow {
   pid: number
@@ -217,7 +234,14 @@ function registerIpc(): void {
   ipcMain.handle('usage:readLive', async (_e, accountId: string): Promise<UsageReadResult> => {
     const wcId = [...wcIdToAccount].find(([, acc]) => acc === accountId)?.[0]
     const wc = wcId ? webContents.fromId(wcId) : null
-    if (!wc) return { error: '该账号页面未就绪' }
+    if (!wc) {
+      appendUsageLog({ account: getConfig().accounts[accountId]?.name, via: 'live-skip', reason: 'no-webcontents', wcId: wcId ?? null, known: wcIdToAccount.size })
+      return { error: '该账号页面未就绪' }
+    }
+    if (liveBlocked.has(accountId)) {
+      appendUsageLog({ account: getConfig().accounts[accountId]?.name, via: 'live-skip', reason: 'blocked' })
+      return { error: '改用离屏窗口' }
+    }
     const code = usageScrapeScript(getConfig().rules.usage, {
       readyTimeoutMs: 3000,
       settleMs: 0,
@@ -228,11 +252,17 @@ function registerIpc(): void {
       const r = (await wc.executeJavaScript(code)) as UsageReadResult
       appendUsageLog({
         account: getConfig().accounts[accountId]?.name,
-        ok: !!r.raw,
+        ok: !!(r.raw || r.structured),
         error: r.error ?? null,
         ms: Date.now() - t0,
-        via: 'live'
+        via: 'live',
+        ...(r.leftover ? { leftover: true } : {})
       })
+      // 有些布局里 muse 的设置页没有关闭按钮：先把这一页恢复成聊天，之后这个账号改走离屏窗口
+      if (r.leftover) {
+        liveBlocked.add(accountId)
+        wc.reload()
+      }
       return r
     } catch (e) {
       appendUsageLog({

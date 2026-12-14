@@ -57,7 +57,8 @@ export interface Rules {
     menuItemText: string // 菜单里的 "设置"
     sectionTitle: string // "使用情况"
     progressBar: string // 进度条，第 1 个是每周额度，第 2 个是额外额度
-    intervalMin: number
+    generalTabText: string // 设置里的「通用」那一项；窄布局下设置会先打开导航首页，要点它才进得去
+    intervalMin: number // 定时刷新间隔（分钟），0 = 不自动刷新
   }
   layout: LayoutRule[]
   perf: {
@@ -109,6 +110,7 @@ export const DEFAULT_RULES: Rules = {
     menuItemText: '设置',
     sectionTitle: '使用情况',
     progressBar: '[role="progressbar"]',
+    generalTabText: '通用',
     intervalMin: 60
   },
   perf: { pauseLoopingVideos: true, hibernateAfterMin: 10, warmPoolSize: 3 },

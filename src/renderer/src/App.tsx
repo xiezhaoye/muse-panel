@@ -51,10 +51,6 @@ interface DragPreview {
   view: string
 }
 
-function hourKey(d: Date): string {
-  return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}-${d.getHours()}`
-}
-
 export function App(): React.JSX.Element {
   const [cfg, setCfg] = useState<AppConfig | null>(null)
   const [musePreload, setMusePreload] = useState('')
@@ -166,7 +162,9 @@ export function App(): React.JSX.Element {
       }
     })()
     const offs = [
-      window.panel.on('config:changed', (c) => setCfg(c as AppConfig))
+      window.panel.on('config:changed', (c) => setCfg(c as AppConfig)),
+      // 系统菜单栏「设置…」（⌘,）也从这里进来
+      window.panel.on('ui:openSettings', () => setSettingsOpen(true))
     ]
     const offStatus = registry.onStatus((id, s) => setStatuses((m) => ({ ...m, [id]: s })))
     return () => {
@@ -202,15 +200,20 @@ export function App(): React.JSX.Element {
     const before = cfgRef.current?.accounts[id]?.usage
     let after: Usage | null = null
     let error: string | null = null
-    // 页面在跑、且已就绪才借；正在导航（dom-ready 之间）或没挂载就走离屏窗口
-    const live =
-      mountedRef.current.has(id) && !cfgRef.current?.accounts[id]?.sleeping && registry.isReady(id)
+    // 页面在跑就借它读；真读不到（正在导航、页面卡住）主进程会报错，下面自动退回离屏窗口
+    const live = mountedRef.current.has(id) && !cfgRef.current?.accounts[id]?.sleeping
     if (live) {
       setUsageState((m) => ({ ...m, [id]: 'running' }))
       try {
         const r = await window.panel.readUsageLive(id)
-        if (r.raw || r.structured) after = await window.panel.saveUsage(id, r.raw, r.bars, r.structured)
-        else error = r.error ?? '读取失败'
+        if (r.raw || r.structured) {
+          after = await window.panel.saveUsage(id, r.raw, r.bars, r.structured)
+        } else {
+          // 页面里读不到（设置打不开 / 页面卡住）→ 退回离屏窗口，慢一点但一定读得到
+          const fb = await window.panel.refreshUsage(id)
+          after = fb.usage
+          error = fb.error
+        }
       } finally {
         setUsageState((m) => {
           const n = { ...m }
@@ -250,26 +253,44 @@ export function App(): React.JSX.Element {
   )
 
   // ---------- 定时刷新 ----------
-  // 每天 5:00–22:00 每小时自动刷一次：已加载的号借页面（快），其余走主进程串行队列（慢但不占常驻）。
-  // 串行执行，避免 8 个号同时开设置页把 CPU 顶满。
-  useEffect(() => {
-    let lastKey = hourKey(new Date())
-    const timer = setInterval(() => {
-      const now = new Date()
-      if (now.getHours() < 5 || now.getHours() > 22) return
-      const key = hourKey(now)
-      if (key === lastKey) return
-      lastKey = key
-      // 正在输入（输入框里有没发出的草稿）的账号跳过，别打断打字
+  // 间隔在设置里配（rules.usage.intervalMin，0 = 关闭），不再写死「每小时、5:00–22:00」。
+  // 串行执行：已加载的号借页面读（快，不开窗），其余走主进程队列，避免同时开一堆设置页把 CPU 顶满。
+  const refreshStaleAccounts = useCallback(
+    (olderThanMs: number | null) => {
+      const now = Date.now()
       const ids = Object.values(cfgRef.current?.accounts ?? {})
         .filter((a) => !a.sleeping && !statusesRef.current[a.id]?.draft)
+        .filter((a) => (olderThanMs == null ? true : !a.usage?.updatedAt || now - a.usage.updatedAt > olderThanMs))
         .map((a) => a.id)
+      if (!ids.length) return
       void (async () => {
         for (const id of ids) await refreshUsage(id)
       })()
-    }, 30_000)
-    return () => clearInterval(timer)
-  }, [refreshUsage])
+    },
+    [refreshUsage]
+  )
+
+  const autoRefreshMin = cfg?.rules.usage.intervalMin ?? 0
+  useEffect(() => {
+    if (!autoRefreshMin) return
+    const periodMs = autoRefreshMin * 60_000
+    let timer: ReturnType<typeof setTimeout> | null = null
+    let cancelled = false
+    // 用「一次跑完再排下一次」代替 setInterval：读一轮可能要十几秒（冷号开窗），
+    // 间隔短的时候不会重叠。启动后先等页面加载，最多 1 分钟补一次过期的，之后整轮刷新。
+    const schedule = (delay: number, staleOnly: boolean): void => {
+      timer = setTimeout(() => {
+        if (cancelled) return
+        refreshStaleAccounts(staleOnly ? periodMs : null)
+        schedule(periodMs, false)
+      }, delay)
+    }
+    schedule(Math.min(60_000, periodMs), true)
+    return () => {
+      cancelled = true
+      if (timer) clearTimeout(timer)
+    }
+  }, [autoRefreshMin, refreshStaleAccounts])
 
   const ensureMounted = useCallback((id: string) => setMounted((m) => (m.has(id) ? m : new Set(m).add(id))), [])
 
@@ -668,6 +689,9 @@ export function App(): React.JSX.Element {
           updateState={updateState}
           warmPoolSize={cfg?.rules.perf.warmPoolSize ?? 0}
           onWarmPoolSize={(n) => update((c) => (c.rules.perf.warmPoolSize = n))}
+          autoRefreshMin={cfg?.rules.usage.intervalMin ?? 0}
+          onAutoRefreshMin={(n) => update((c) => (c.rules.usage.intervalMin = n))}
+          accountCount={Object.keys(cfg?.accounts ?? {}).length}
         />
         {updateState.phase !== 'idle' && (
           <div
