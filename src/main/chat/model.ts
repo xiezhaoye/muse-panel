@@ -27,6 +27,8 @@ export interface ChatTransport {
   local?(binding: Binding, payload: Payload): ChatEvent
   /** 可选：删除某账号的通道状态（如账号被删除时） */
   removeAccount?(accountId: string): void
+  /** 可选：释放某账号的连接/订阅但保留未确认发送的最小核对记录（窗口关闭等场景） */
+  releaseAccount?(accountId: string): void
   /** 可选：释放通道资源 */
   dispose?(): void
 }

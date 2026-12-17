@@ -106,7 +106,11 @@ function createWindow(cfg: AppConfig): void {
   win.on('moved', saveBounds)
   win.on('minimize', () => send('window:minimized', true))
   win.on('restore', () => send('window:minimized', false))
-  win.on('closed', () => (win = null))
+  win.on('closed', () => {
+    win = null
+    // #7：macOS 关窗后进程常驻，释放轻量聊天的订阅与连接（窗口重开后按需重新绑定）
+    chat?.suspendAll()
+  })
 
   if (process.env.ELECTRON_RENDERER_URL) win.loadURL(process.env.ELECTRON_RENDERER_URL)
   else win.loadFile(join(__dirname, '../renderer/index.html'))

@@ -3,7 +3,8 @@
 // ApplicationRequest/Response（HTTP over Noise）。
 
 const te = new TextEncoder()
-export const td = new TextDecoder()
+/** 一次性解码：不共享可变 TextDecoder 状态，避免流式解码污染普通字段/响应。 */
+export const decodeUtf8 = (b: Uint8Array): string => new TextDecoder().decode(b)
 
 export const cat = (...arrs: Uint8Array[]): Uint8Array => {
   let n = 0
@@ -153,7 +154,7 @@ export function decodeServiceResponse(buf: Uint8Array): DecodedServiceFrame | nu
       .filter((x) => x.num === 2 && x.data)
       .map((x) => {
         const hf = decodeFields(x.data!)
-        return [td.decode(gf(hf, 1)?.data ?? new Uint8Array(0)), td.decode(gf(hf, 2)?.data ?? new Uint8Array(0))]
+        return [decodeUtf8(gf(hf, 1)?.data ?? new Uint8Array(0)), decodeUtf8(gf(hf, 2)?.data ?? new Uint8Array(0))]
       })
     const inline = gf(rf, 3)?.data ?? new Uint8Array(0)
     const endBody = !!gf(rf, 4)?.val
@@ -167,7 +168,7 @@ export function decodeServiceResponse(buf: Uint8Array): DecodedServiceFrame | nu
   const reset = gf(ff, 5)
   if (reset) {
     const r = decodeFields(reset.data ?? new Uint8Array(0))
-    return { kind: 'reset', streamId, code: Number(gf(r, 1)?.val ?? 0), reason: td.decode(gf(r, 2)?.data ?? new Uint8Array(0)) }
+    return { kind: 'reset', streamId, code: Number(gf(r, 1)?.val ?? 0), reason: decodeUtf8(gf(r, 2)?.data ?? new Uint8Array(0)) }
   }
   return null
 }

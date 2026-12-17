@@ -118,3 +118,23 @@ test('RV challenge 信封解析：普通 attestation 返回 null，合法信封�
   const fresh = cat(fBytes(1, new Uint8Array(64)), fVarint(2, 1), fBytes(3, new Uint8Array(32)))
   assert.deepEqual(parseRvChallenge(fresh), { state: 'unprovisioned', attestationLen: 64, vmProofLen: 0 })
 })
+
+test('普通响应/字段解码不受流式 UTF-8 解码状态影响', async () => {
+  const stream = new TextDecoder()
+  const you = new TextEncoder().encode('你')
+  assert.equal(stream.decode(you.slice(0, 2), { stream: true }), '')
+  // 此时共享的旧 TextDecoder 会带半截状态；普通解码头字段必须独立正确
+  const header = (k, v) => cat(fStr(1, k), fStr(2, v))
+  const appResponse = cat(
+    fVarint(1, 200),
+    fBytes(2, header('x-信息', '中文😀')),
+    fBytes(3, new TextEncoder().encode('{"text":"普通响应😀"}')),
+    fVarint(4, 1)
+  )
+  const frame = cat(fVarint(1, 5), fBytes(3, appResponse))
+  const dec = decodeServiceResponse(fBytes(1, frame))
+  assert.equal(dec.kind, 'response')
+  assert.deepEqual(dec.headers, [['x-信息', '中文😀']])
+  assert.equal(new TextDecoder().decode(dec.inline), '{"text":"普通响应😀"}')
+  assert.equal(stream.decode(you.slice(2), { stream: true }), '你')
+})

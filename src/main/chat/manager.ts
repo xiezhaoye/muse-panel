@@ -46,6 +46,8 @@ interface Entry {
   hasMoreHistory: boolean
 }
 
+const MAX_OLDER = 300
+
 interface SnapshotBatch {
   push(event: ChatEvent, value: ChatSnapshot): void
   close(): void
@@ -136,14 +138,15 @@ export class ChatManager {
   }
 
   private build(accountId: string, entry: Entry | undefined): ChatSnapshot {
-    if (!entry || !entry.session) return unavailableSnapshot(accountId, this.reason(accountId))
+    if (!entry || !entry.session) return unavailableSnapshot(accountId, entry?.error || this.reason(accountId))
     const s = entry.session
     const view = s.view()
     const turns: Record<string, string> = {}
     for (const m of s.messages) if (m.turnId && !(m.turnId in turns)) turns[m.turnId] = s.turnStatus(m.turnId)
     for (const w of s.active) if (!(w.turnId in turns)) turns[w.turnId] = s.turnStatus(w.turnId)
     const liveIds = new Set([...view.main.map((m) => m.messageId), ...view.subtasks.map((m) => m.messageId)])
-    const older = entry.older.filter((m) => !liveIds.has(m.messageId))
+    const olderAll = entry.older.filter((m) => !liveIds.has(m.messageId))
+    const older = olderAll.length > MAX_OLDER ? olderAll.slice(-MAX_OLDER) : olderAll
     return {
       accountId,
       available: true,
@@ -151,6 +154,7 @@ export class ChatManager {
       simulated: entry.channel === 'simulated',
       conversationId: s.binding.conversationId,
       epoch: s.binding.epoch,
+      ...(s.binding.userId ? { identity: s.binding.userId } : {}),
       connection: s.connection,
       syncing: !!s.sync,
       error: entry.error ?? s.error ?? null,
@@ -200,6 +204,19 @@ export class ChatManager {
   private async bindSession(entry: Entry, saved?: ReturnType<ChatSession['checkpoint']>): Promise<ChatSession> {
     for (let i = 0; i < 3; i++) {
       const nb = await entry.transport.bind(entry.accountId)
+      // #4：核对真实登录身份与主会话；变化时隔离旧数据并拒绝继续使用
+      if (saved?.userId && nb.userId !== saved.userId) {
+        try {
+          entry.transport.removeAccount?.(entry.accountId)
+        } catch {}
+        throw new Error('IDENTITY_MISMATCH')
+      }
+      if (saved?.conversationId && nb.conversationId !== saved.conversationId) {
+        try {
+          entry.transport.removeAccount?.(entry.accountId)
+        } catch {}
+        throw new Error('CONVERSATION_CHANGED')
+      }
       const session = new ChatSession(nb, saved)
       if (session.binding.epoch === nb.epoch) return session
     }
@@ -213,6 +230,8 @@ export class ChatManager {
       if (ev.epoch !== session.binding.epoch) return
       session.apply(ev)
       this.publishEvent(entry, ev)
+      // #7：后台任务（回复/工具/审批）完成后再次判断是否可以释放连接
+      this.maybePause(entry)
     })
   }
 
@@ -233,6 +252,7 @@ export class ChatManager {
       entry.error = null
       this.log(entry.accountId, 'sync', Date.now() - t0)
       this.publishEvent(entry, e)
+      this.maybePause(entry)
     } catch (err) {
       entry.error = `历史同步失败：${errText(err)}`
       this.log(entry.accountId, 'sync-error')
@@ -240,35 +260,76 @@ export class ChatManager {
   }
 
   private async resume(entry: Entry): Promise<void> {
-    if (!entry.session) {
-      const session = await this.bindSession(entry)
-      entry.session = session
-      entry.binding = { ...session.binding }
-      this.attach(entry, session)
-      await this.syncInternal(entry)
-      return
-    }
-    if (!entry.stop) {
-      // 暂停过的列：重新绑定递增代次，先按上次锚点核对历史
-      const session = await this.bindSession(entry, entry.session.checkpoint())
-      entry.session = session
-      entry.binding = { ...session.binding }
-      this.attach(entry, session)
-      await this.syncInternal(entry)
+    try {
+      if (!entry.session) {
+        const session = await this.bindSession(entry)
+        entry.session = session
+        entry.binding = { ...session.binding }
+        entry.error = null
+        this.attach(entry, session)
+        await this.syncInternal(entry)
+        return
+      }
+      if (!entry.stop) {
+        // 暂停过的列：重新绑定递增代次，先按上次锚点核对历史
+        const session = await this.bindSession(entry, entry.session.checkpoint())
+        entry.session = session
+        entry.binding = { ...session.binding }
+        entry.error = null
+        this.attach(entry, session)
+        await this.syncInternal(entry)
+      }
+    } catch (err) {
+      const msg = errText(err)
+      entry.stop?.()
+      if (
+        msg.startsWith('IDENTITY_MISMATCH') ||
+        msg.startsWith('CONVERSATION_CHANGED') ||
+        msg.startsWith('LOGIN_REQUIRED') ||
+        msg.startsWith('IDENTITY_')
+      ) {
+        // #4：身份不明/变化时隔离旧会话数据，提示用户核对，不把旧数据带入新身份
+        entry.stop = undefined
+        entry.session = undefined
+        entry.binding = undefined
+        entry.older = []
+        entry.hasMoreHistory = true
+        entry.error =
+          msg.startsWith('IDENTITY_MISMATCH')
+            ? '当前登录身份与原绑定不一致（IDENTITY_MISMATCH）：已暂停发送并隔离旧会话，请核对账号登录后重试。'
+            : msg.startsWith('CONVERSATION_CHANGED')
+              ? '主会话标识已变化（CONVERSATION_CHANGED）：已暂停发送并隔离旧会话，请核对后重试。'
+              : msg.startsWith('LOGIN_REQUIRED')
+                ? '登录已失效（LOGIN_REQUIRED）：请重新登录后再使用轻量聊天。'
+                : '无法核对当前登录身份（IDENTITY_UNKNOWN）：已暂停发送，请重新登录或稍后重试。'
+        this.log(entry.accountId, 'identity-blocked')
+      } else {
+        entry.error = `连接失败：${msg}`
+      }
     }
   }
 
-  private pause(entry: Entry): void {
-    const s = entry.session
-    if (!s || !entry.stop) return
-    const inflight =
+  private hasInflight(s: ChatSession): boolean {
+    return (
       s.active.length > 0 ||
       s.messages.some((m) => !m.ended) ||
       s.sends.some((x) => x.phase === 'observed' || x.phase === 'submitted')
-    // 有进行中的发送或回复时保留必要的接收状态
-    if (inflight) return
+    )
+  }
+
+  /** #7：仅在不可见且无在途任务时释放订阅/连接；后台活动结束后会再次调用。 */
+  private maybePause(entry: Entry): void {
+    const s = entry.session
+    if (!s || !entry.stop) return
+    if (entry.visible) return
+    if (this.hasInflight(s)) return
     entry.stop()
     entry.stop = undefined
+    this.log(entry.accountId, 'paused')
+  }
+
+  private pause(entry: Entry): void {
+    this.maybePause(entry)
   }
 
   setVisible(accountId: string, visible: boolean): Promise<ChatSnapshot> {
@@ -292,7 +353,7 @@ export class ChatManager {
       const fail = (error: string) => ({ ok: false, error, snapshot: this.build(accountId, entry) })
       if (!entry.session || !entry.stop) await this.resume(entry)
       const s = entry.session
-      if (!s) return fail('通道尚未就绪')
+      if (!s) return fail(entry.error ?? '通道尚未就绪')
       const normalized = text.replace(/\r\n/g, '\n')
       if (!normalized.trim()) return fail('消息不能为空')
       if (normalized.length > 8000) return fail('消息过长（上限 8000 字）')
@@ -317,6 +378,7 @@ export class ChatManager {
       try {
         await entry.transport.send(s.binding, send)
         this.log(accountId, 'send', Date.now() - t0)
+        this.maybePause(entry)
       } catch (err) {
         const cur = s.sends.find((x) => x.sendId === send.sendId)
         if (cur && cur.phase === 'observed') cur.phase = 'failed-before-submit'
@@ -324,6 +386,7 @@ export class ChatManager {
         entry.error = `发送失败：${errText(err)}`
         this.log(accountId, 'send-error', Date.now() - t0)
         this.publishNow(entry)
+        this.maybePause(entry)
         return fail(entry.error)
       }
       return { ok: true, snapshot: this.build(accountId, entry) }
@@ -351,6 +414,7 @@ export class ChatManager {
       this.log(accountId, 'verify')
       await this.syncInternal(entry)
       this.publishNow(entry)
+      this.maybePause(entry)
       return this.build(accountId, entry)
     })
   }
@@ -362,6 +426,7 @@ export class ChatManager {
       if (!entry.stop) await this.resume(entry)
       else await this.syncInternal(entry)
       this.publishNow(entry)
+      this.maybePause(entry)
       return this.build(accountId, entry)
     })
   }
@@ -404,6 +469,12 @@ export class ChatManager {
     return this.enqueue(entry, async () => {
       const s = entry.session!
       if (!entry.hasMoreHistory) return this.build(accountId, entry)
+      // #6：更早分页缓存达到上限后停止继续向后加载，避免同一页反复加载
+      if (entry.older.length >= MAX_OLDER) {
+        entry.hasMoreHistory = false
+        this.publishNow(entry)
+        return this.build(accountId, entry)
+      }
       const oldest = entry.older[0]?.messageId ?? s.messages[0]?.messageId
       if (!oldest) {
         entry.hasMoreHistory = false
@@ -415,7 +486,13 @@ export class ChatManager {
         const known = new Set([...entry.older, ...s.messages].map((m) => m.messageId))
         const fresh = page.messages.filter((m) => !known.has(m.messageId))
         entry.older = [...fresh, ...entry.older]
-        entry.hasMoreHistory = page.messages.length >= 30
+        if (entry.older.length >= MAX_OLDER) {
+          // #6：更早分页缓存条数上限，保留最靠近当前窗口的 300 条并停止继续加载
+          entry.older = entry.older.slice(-MAX_OLDER)
+          entry.hasMoreHistory = false
+        } else {
+          entry.hasMoreHistory = page.messages.length >= 30
+        }
         entry.error = null
         this.log(accountId, 'older')
       } catch (err) {
@@ -451,6 +528,18 @@ export class ChatManager {
     }
     this.releaseTransport()
     for (const id of removed) this.opts.onSnapshot(id, this.build(id, undefined))
+  }
+
+  /** 主窗口关闭（macOS 进程仍驻留）时释放全部订阅/连接；保留会话与未知发送记录，窗口重开后按需重新绑定 */
+  suspendAll(): void {
+    for (const entry of this.entries.values()) {
+      entry.visible = false
+      try {
+        entry.transport.releaseAccount?.(entry.accountId)
+      } catch {}
+      entry.stop?.()
+      entry.stop = undefined
+    }
   }
 
   /** 配置变化时清理已删除账号、切回网页的账号；关闭通道或换通道时清空重建 */

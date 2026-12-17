@@ -1,6 +1,7 @@
 import type { Binding, ChatEvent, Connection, History, Message, Send, Target, Work } from './model.ts'
 
 const LIMIT = 30
+const SEND_LIMIT = 120
 function matches(a: Target, b: Target) {
   return a.accountId === b.accountId && a.conversationId === b.conversationId
 }
@@ -52,8 +53,8 @@ export class ChatSession {
   error?: string
 
   constructor(binding: Binding, saved?: Checkpoint) {
-    const { accountId, conversationId, epoch } = binding
-    this.binding = { accountId, conversationId, epoch }
+    const { accountId, conversationId, epoch, userId } = binding
+    this.binding = { accountId, conversationId, epoch, ...(userId ? { userId } : {}) }
     if (saved && matches(binding, saved)) {
       this.binding.epoch = Math.max(binding.epoch, saved.epoch + 1)
       const { messages, sends, active, endedTurns } = structuredClone(saved)
@@ -112,14 +113,26 @@ export class ChatSession {
   private trim() {
     this.messages.sort((a,b) => a.at - b.at)
     this.messages = this.messages.slice(-LIMIT)
+    const liveIds = new Set(this.messages.map(m => m.messageId))
     this.sends = this.sends.filter(s => {
       if (s.phase !== 'verified') return true
-      if (this.messages.some(m => m.messageId === s.messageId)) {
-        s.text = ''
-        return true
-      }
-      return !!s.text
+      // #6：已确认投递释放正文；仍保留与当前窗口/未确定项有关的发送记录
+      s.text = ''
+      if (s.messageId && liveIds.has(s.messageId)) return true
+      return false
     })
+    if (this.sends.length > SEND_LIMIT) {
+      // 未确定/在途发送永不淘汰；只裁掉最旧的已确认/失败记录
+      const keep: Send[] = []
+      const removable: number[] = []
+      this.sends.forEach((s, i) => {
+        if (s.phase === 'verified' || s.phase === 'failed-before-submit') removable.push(i)
+        else keep.push(s)
+      })
+      const room = Math.max(0, SEND_LIMIT - keep.length)
+      const keptIdx = new Set(removable.slice(-room))
+      this.sends = this.sends.filter((s, i) => !removable.includes(i) || keptIdx.has(i))
+    }
     this.endedTurns = this.endedTurns.slice(-LIMIT)
   }
 
@@ -131,10 +144,38 @@ export class ChatSession {
       return
     }
     const receipts = new Map<string, Set<string>>()
-    const merged = new Map((history.anchor ? this.messages : []).map(m => [m.messageId, m]))
+    // #2：按稳定消息 ID 与版本合并；整窗同步也不删除本地更新/请求期间新增的消息
+    const localById = new Map(this.messages.map(m => [m.messageId, m]))
+    const fullWindow = !history.anchor
+    const merged = new Map<string, Message>()
+    if (!fullWindow) for (const m of this.messages) merged.set(m.messageId, m)
+    if (fullWindow) {
+      const maxRowAt = rows.reduce((a, r) => Math.max(a, r.at), -Infinity)
+      const rowIds = new Set(rows.map(r => r.messageId))
+      for (const m of this.messages) {
+        if (!rowIds.has(m.messageId) && m.at > maxRowAt) merged.set(m.messageId, m)
+      }
+    }
+    let conflict = false
     for (const row of rows) {
-      const prior = merged.get(row.messageId)
-      if (!prior || row.revision >= prior.revision) merged.set(row.messageId, { ...row })
+      const prior = localById.get(row.messageId)
+      if (!prior) {
+        merged.set(row.messageId, { ...row })
+      } else if (row.revision > prior.revision) {
+        merged.set(row.messageId, { ...row })
+      } else if (row.revision === prior.revision) {
+        if (row.ended && !prior.ended) merged.set(row.messageId, { ...row })
+        else {
+          merged.set(row.messageId, prior)
+          if (row.text !== prior.text) {
+            // 同版本冲突：证据不足，保留本地并保留下次核对
+            conflict = true
+          }
+        }
+      } else {
+        // 历史版本更旧：不回退、不覆盖本地较新内容
+        merged.set(row.messageId, prior)
+      }
       if (row.role === 'user' && row.sendId) {
         const ids = receipts.get(row.sendId) ?? new Set<string>()
         ids.add(row.messageId)
@@ -146,9 +187,10 @@ export class ChatSession {
       if (ids.size === 1) this.verify(sendId, [...ids][0])
     }
     this.active = structuredClone(history.active)
-    this.endedTurns = [...history.endedTurns]
+    const ended = new Set([...this.endedTurns, ...history.endedTurns])
+    this.endedTurns = [...ended]
     this.trim()
-    this.sync = undefined
+    this.sync = conflict ? 'overlap' : undefined
     this.error = undefined
   }
 

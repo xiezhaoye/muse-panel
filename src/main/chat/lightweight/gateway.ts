@@ -11,8 +11,7 @@ import {
   encodeServiceRequest,
   encodeServiceReset,
   fBytes,
-  gf,
-  td
+  gf
 } from './proto.ts'
 
 export type GatewayFetch = (
@@ -75,7 +74,11 @@ export class GatewayClient {
   private closeNotified = false
   onClose: (() => void) | null = null
 
-  constructor(private opts: GatewayOptions) {}
+  private opts: GatewayOptions
+
+  constructor(opts: GatewayOptions) {
+    this.opts = opts
+  }
 
   private log(kind: string, extra?: Record<string, unknown>): void {
     this.opts.log?.(kind, extra)
@@ -194,26 +197,38 @@ export class GatewayClient {
         resolve()
       }
     })
-    // Noise XX（standard 路径）
-    const hs = new NoiseXX()
-    await hs.init()
-    const payload1 = cat(fBytes(1, crypto.getRandomValues(new Uint8Array(32))))
-    const m1 = await hs.writeMessage1(payload1)
-    ws.send(m1)
-    const m2 = await next(10_000)
-    if (!m2) throw new Error('GATEWAY_HANDSHAKE_TIMEOUT')
-    const payload2 = await hs.readMessage2(m2)
-    const challenge = parseRvChallenge(payload2)
-    if (challenge) throw new Error(`GATEWAY_RV_CHALLENGE_UNSUPPORTED:${challenge.state}`)
-    const m3 = await hs.writeMessage3(new Uint8Array(0))
-    ws.send(m3)
-    const keys = await hs.split()
-    this.sendCipher = keys.send
-    this.recvCipher = keys.recv
-    isOpen = true
-    // 握手期间可能已有早到帧
-    for (const e of early.splice(0)) this.pushRaw(e)
-    this.log('connected')
+    try {
+      // Noise XX（standard 路径）
+      const hs = new NoiseXX()
+      await hs.init()
+      const payload1 = cat(fBytes(1, crypto.getRandomValues(new Uint8Array(32))))
+      const m1 = await hs.writeMessage1(payload1)
+      ws.send(m1)
+      const m2 = await next(10_000)
+      if (!m2) throw new Error('GATEWAY_HANDSHAKE_TIMEOUT')
+      const payload2 = await hs.readMessage2(m2)
+      const challenge = parseRvChallenge(payload2)
+      if (challenge) throw new Error(`GATEWAY_RV_CHALLENGE_UNSUPPORTED:${challenge.state}`)
+      const m3 = await hs.writeMessage3(new Uint8Array(0))
+      ws.send(m3)
+      const keys = await hs.split()
+      this.sendCipher = keys.send
+      this.recvCipher = keys.recv
+      isOpen = true
+      // 握手期间可能已有早到帧
+      for (const e of early.splice(0)) this.pushRaw(e)
+      this.log('connected')
+    } catch (err) {
+      // 握手/打开失败时释放底层 WebSocket，避免旧连接残留
+      try {
+        ws.onmessage = null
+        ws.onclose = null
+        ws.onerror = null
+        ws.close()
+      } catch {}
+      if (this.ws === ws) this.ws = null
+      throw err
+    }
   }
 
   private pushRaw(raw: Uint8Array): void {
@@ -281,7 +296,7 @@ export class GatewayClient {
     const res: HttpResult = {
       status: ch.status,
       headers: ch.headers,
-      text: td.decode(cat(...ch.parts)),
+      text: new TextDecoder().decode(cat(...ch.parts)),
       json() {
         return JSON.parse(this.text)
       }

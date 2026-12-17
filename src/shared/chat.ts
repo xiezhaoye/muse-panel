@@ -32,7 +32,7 @@ export function effectiveViewMode(
 }
 
 export type Target = { accountId: string; conversationId: string }
-export type Binding = Target & { epoch: number }
+export type Binding = Target & { epoch: number; /** 服务端核对到的稳定身份（可选，旧模拟通道可不填） */ userId?: string }
 export type Connection = 'connecting' | 'online' | 'offline' | 'login-required' | 'unknown'
 
 export type Message = {
@@ -106,6 +106,8 @@ export interface ChatSnapshot {
   reason?: string
   conversationId?: string
   epoch?: number
+  /** 当前绑定的稳定账号身份（仅用于界面核对，不含凭据） */
+  identity?: string
   connection?: Connection
   syncing?: boolean
   error?: string | null

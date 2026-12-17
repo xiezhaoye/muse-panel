@@ -1,13 +1,14 @@
 // 真实轻量通道：直接与 Muse 私有网关（wss://hatch.metaaivm.com/v1/noise）通信，
 // 不加载任何账号网页 / BrowserWindow。协议经逆向验证（Noise XX + protobuf 帧 + HTTP-over-Noise）。
-import { session } from 'electron'
 import type { Binding, ChatEvent, ChatTransport, History, HistoryQuery, Message, Payload, Send, Work } from '../model.ts'
-import { GatewayClient, type GatewayFetch } from './gateway.ts'
-import { td } from './proto.ts'
+import { GatewayClient, type GatewayFetch, type HttpRequestInit, type HttpResult } from './gateway.ts'
 
 const logClean = (kind: string, extra?: Record<string, unknown>): void => {
   if (process.env.MUSE_PANEL_CHAT_LOG) console.log(`[lightweight] ${kind}${extra ? ' ' + JSON.stringify(extra).slice(0, 200) : ''}`)
 }
+
+let electronSessionP: Promise<typeof import('electron').session> | null = null
+const electronSession = () => (electronSessionP ??= import('electron').then((m) => m.session))
 
 const cleanText = (s: unknown): string => (typeof s === 'string' ? s.replace(/\r\n/g, '\n').trim() : '')
 const rawText = (s: unknown): string => (typeof s === 'string' ? s.replace(/\r\n/g, '\n') : '')
@@ -33,25 +34,82 @@ function parseJson(text: string): Record<string, unknown> | null {
   }
 }
 
+/** #6：各缓存条数/字节硬上限，达到后按最旧可用项淘汰。 */
+export const CACHE_LIMITS = {
+  recs: 200,
+  seqByMessage: 500,
+  verified: 200,
+  unresolved: 200,
+  subBufBytes: 1024 * 1024,
+  olderPages: 300
+} as const
+
 interface Rec {
   messageId: string
-  role: 'user' | 'assistant'
+  role: 'user' | 'assistant' | 'subtask'
   text: string
   revision: number
   ended: boolean
   turnId?: string
+  parentId?: string
   at: number
   hasAttachment?: boolean
   sendId?: string
+  /** #2：本地记录版本（内部单调计数），用于判断异步历史响应是否已过期 */
+  version: number
 }
 
 interface PendingSend {
-  text: string
+  sendId: string
+  clientToken: string
+  deviceId: string
   createdAt: number
-  baseline: Set<string>
+  text?: string
+  baseline?: Set<string>
   messageId?: string
   unknown?: boolean
-  timer?: ReturnType<typeof setTimeout>
+  /** #5：正文相同只记为候选，不作为投递确认 */
+  candidates: Set<string>
+  conflict?: boolean
+  timer?: ReturnType<typeof setTimeout> | null
+}
+
+/** 已离开当前连接但仍需核对的未知发送（最小信息，不含正文/基线） */
+interface UnresolvedSend {
+  sendId: string
+  clientToken: string
+  deviceId: string
+  createdAt: number
+  /** 最小正文指纹（长度 + 双哈希）：只用于在同一设备 node_id 命中时区分多条未确认发送，不保存原文 */
+  fingerprint?: { len: number; h1: number; h2: number }
+}
+
+function fingerprint(text: string): { len: number; h1: number; h2: number } {
+  let h1 = 0x811c9dc5
+  let h2 = 0x9e3779b1
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i)
+    h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0
+    h2 = Math.imul(h2 ^ (c + i), 0x85ebca6b) >>> 0
+  }
+  return { len: text.length, h1, h2 }
+}
+
+export interface Identity {
+  userId: string
+  conversationId?: string
+}
+
+/** 真实 GatewayClient 与测试模拟网关的共同接口（#P0 验收要求可注入模拟网关） */
+export interface GatewayLike {
+  onClose: (() => void) | null
+  connect(): Promise<void>
+  close(): void
+  http(init: HttpRequestInit): Promise<HttpResult>
+  openStream(
+    init: HttpRequestInit,
+    onData: (d: Uint8Array) => void
+  ): Promise<{ streamId: number; status: number; cancel: () => void }>
 }
 
 interface State {
@@ -60,35 +118,53 @@ interface State {
   binding: Binding
   seq: number
   listeners: Set<(e: ChatEvent) => void>
-  client: GatewayClient | null
+  client: GatewayLike | null
   generation: number
+  reconnectTimer: ReturnType<typeof setTimeout> | null
   disposed: boolean
   connected: boolean
+  blockedReason: string | null
+  /** #1：每条订阅流独立的解码器与行缓冲，断线/重连/解绑重置 */
+  subDecoder: TextDecoder
+  subBuf: string
+  subBufBytes: number
   recs: Map<string, Rec>
   seqByMessage: Map<string, number>
   pending: Map<string, PendingSend>
   verified: Map<string, string>
-  approvals: Set<string>
+  approvals: Map<string, string>
   activeTools: Map<string, { turnId: string; kind: 'tool' | 'subtask' }>
-  subBuf: string
-  reconnectTimer: ReturnType<typeof setTimeout> | null
+  turnEnded: Set<string>
   deviceId: string
   lastAssistantTurn: string | null
   transcriptRevision: number | null
+  subscriptionSessionId: string | null
+  /** 本地记录变更版本号，异步历史响应据此判断是否过期 */
+  clock: number
 }
 
 export interface LightweightChatTransportOptions {
   log?: (kind: string, extra?: Record<string, unknown>) => void
+  /** 测试可调短重连间隔（默认 2000/4000ms） */
+  reconnectDelayMs?: number
+  reconnectMaxDelayMs?: number
   /** 测试可注入；默认使用账号的 persist:muse-<id> 登录分区 */
   fetchFactory?: (accountId: string) => GatewayFetch
+  /** 测试可注入模拟网关；省略时使用真实 GatewayClient */
+  createGateway?: (accountId: string, opts: { fetchJson: GatewayFetch; log: (kind: string, extra?: Record<string, unknown>) => void }) => GatewayLike
+  /** 登录身份核对；默认调用站点 /api/auth/check 取真实 viewer_id */
+  identityProvider?: (accountId: string) => Promise<Identity>
 }
 
 export class LightweightChatTransport implements ChatTransport {
   private states = new Map<string, State>()
   private epochs = new Map<string, number>()
+  private unresolvedByAccount = new Map<string, Map<string, UnresolvedSend>>()
   private logFn: (kind: string, extra?: Record<string, unknown>) => void
+  private opts: LightweightChatTransportOptions
 
-  constructor(private opts: LightweightChatTransportOptions = {}) {
+  constructor(opts: LightweightChatTransportOptions = {}) {
+    this.opts = opts
     this.logFn = opts.log ?? logClean
   }
 
@@ -97,8 +173,8 @@ export class LightweightChatTransport implements ChatTransport {
   }
 
   private defaultFetch(accountId: string): GatewayFetch {
-    const ses = session.fromPartition(`persist:muse-${accountId}`)
     return async (path, init = {}) => {
+      const ses = (await electronSession()).fromPartition(`persist:muse-${accountId}`)
       const headers: Record<string, string> = { Origin: 'https://muse.ai', Referer: 'https://muse.ai/' }
       if (init.body !== undefined) headers['Content-Type'] = 'application/json'
       const res = await ses.fetch(`https://muse.ai${path}`, {
@@ -121,11 +197,61 @@ export class LightweightChatTransport implements ChatTransport {
     return this.opts.fetchFactory ? this.opts.fetchFactory(accountId) : this.defaultFetch(accountId)
   }
 
+  /** 读取真实登录身份；拿不到就明确失败，不用本地 accountId 冒充。 */
+  private async identityFor(accountId: string): Promise<Identity> {
+    if (this.opts.identityProvider) {
+      const id = await this.opts.identityProvider(accountId)
+      const userId = str(id?.userId)
+      if (!userId) throw new Error('IDENTITY_UNKNOWN')
+      return { userId, conversationId: str(id.conversationId) ?? 'main' }
+    }
+    const fetchJson = this.fetchFor(accountId)
+    let res: { status: number; json: unknown }
+    try {
+      res = await fetchJson('/api/auth/check', { method: 'POST' })
+    } catch (e) {
+      throw new Error(`IDENTITY_UNAVAILABLE:${e instanceof Error ? e.message : String(e)}`)
+    }
+    if (res.status === 401 || res.status === 403) throw new Error('LOGIN_REQUIRED')
+    if (res.status < 200 || res.status >= 300) throw new Error(`IDENTITY_HTTP_${res.status}`)
+    const j = obj(res.json) ?? {}
+    const nested = obj(j.identity)
+    const userId = str(j.viewer_id) ?? str(j.viewerId) ?? str(nested?.userId) ?? str(nested?.user_id)
+    if (!userId) throw new Error('IDENTITY_UNKNOWN')
+    return { userId, conversationId: 'main' }
+  }
+
+  private async checkIdentity(st: State): Promise<{ ok: true } | { ok: false; code: string }> {
+    let id: Identity
+    try {
+      id = await this.identityFor(st.accountId)
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e)
+      return { ok: false, code: msg === 'LOGIN_REQUIRED' ? 'LOGIN_REQUIRED' : 'IDENTITY_UNKNOWN' }
+    }
+    if (id.userId !== st.binding.userId) return { ok: false, code: 'IDENTITY_MISMATCH' }
+    if ((id.conversationId ?? 'main') !== st.binding.conversationId) return { ok: false, code: 'CONVERSATION_CHANGED' }
+    return { ok: true }
+  }
+
+  private createGateway(accountId: string): GatewayLike {
+    const fetchJson = this.fetchFor(accountId)
+    const log = (kind: string, extra?: Record<string, unknown>): void => this.log(accountId, kind, extra)
+    if (this.opts.createGateway) return this.opts.createGateway(accountId, { fetchJson, log })
+    return new GatewayClient({ fetchJson, log })
+  }
+
   async bind(accountId: string): Promise<Binding & { userId: string }> {
     this.closeAccount(accountId)
     const epoch = (this.epochs.get(accountId) ?? 0) + 1
     this.epochs.set(accountId, epoch)
-    const binding: Binding = { accountId, conversationId: 'main', epoch }
+    const identity = await this.identityFor(accountId)
+    const binding: Binding = {
+      accountId,
+      conversationId: identity.conversationId ?? 'main',
+      epoch,
+      userId: identity.userId
+    }
     const state: State = {
       accountId,
       epoch,
@@ -134,28 +260,34 @@ export class LightweightChatTransport implements ChatTransport {
       listeners: new Set(),
       client: null,
       generation: 0,
+      reconnectTimer: null,
       disposed: false,
       connected: false,
+      blockedReason: null,
+      subDecoder: new TextDecoder(),
+      subBuf: '',
+      subBufBytes: 0,
       recs: new Map(),
       seqByMessage: new Map(),
       pending: new Map(),
       verified: new Map(),
-      approvals: new Set(),
+      approvals: new Map(),
       activeTools: new Map(),
-      subBuf: '',
-      reconnectTimer: null,
+      turnEnded: new Set(),
       deviceId: crypto.randomUUID(),
       lastAssistantTurn: null,
-      transcriptRevision: null
+      transcriptRevision: null,
+      subscriptionSessionId: null,
+      clock: 0
     }
     this.states.set(accountId, state)
     try {
-      await this.openConnection(state)
+      await this.openConnection(state, false)
     } catch (err) {
       this.closeAccount(accountId, state)
       throw err
     }
-    return { ...binding, userId: `muse-gateway:${accountId}` }
+    return { ...binding, userId: identity.userId }
   }
 
   private channel(b: Binding): State {
@@ -183,34 +315,82 @@ export class LightweightChatTransport implements ChatTransport {
     return { ...payload, ...st.binding, seq: ++st.seq } as ChatEvent
   }
 
-  private async openConnection(st: State): Promise<void> {
+  private resetStream(st: State): void {
+    // #1：断开/重连/解绑时丢弃半截 UTF-8 与未完成行
+    st.subDecoder = new TextDecoder()
+    st.subBuf = ''
+    st.subBufBytes = 0
+  }
+
+  private dropClient(st: State): void {
+    const client = st.client
+    st.client = null
+    st.connected = false
+    if (client) {
+      client.onClose = null
+      try {
+        client.close()
+      } catch {}
+    }
+    this.resetStream(st)
+  }
+
+  private async openConnection(st: State, verifyIdentity: boolean): Promise<void> {
     const gen = ++st.generation
     if (st.reconnectTimer) {
       clearTimeout(st.reconnectTimer)
       st.reconnectTimer = null
     }
-    const client = new GatewayClient({
-      fetchJson: this.fetchFor(st.accountId),
-      log: (kind, extra) => this.log(st.accountId, kind, extra)
-    })
+    // #7：替换前先清理旧连接，避免历史失败重试时残留旧订阅
+    this.dropClient(st)
+    if (st.blockedReason) throw new Error(st.blockedReason)
+    if (verifyIdentity) {
+      const checked = await this.checkIdentity(st)
+      if (!checked.ok) throw new Error(checked.code)
+    }
+    if (st.disposed || st.generation !== gen) throw new Error('STALE_BINDING')
+    const client = this.createGateway(st.accountId)
     client.onClose = () => {
       if (st.client === client && !st.disposed) this.onDisconnected(st, gen)
     }
-    await client.connect()
+    try {
+      await client.connect()
+    } catch (err) {
+      client.onClose = null
+      try {
+        client.close()
+      } catch {}
+      throw err
+    }
     if (st.disposed || st.generation !== gen) {
-      client.close()
+      client.onClose = null
+      try {
+        client.close()
+      } catch {}
       throw new Error('STALE_BINDING')
     }
     st.client = client
-    // 打开 chat.subscribe 流（返回 ack 与持续的 chat 事件）
     try {
       await client.openStream(
         { verb: 'POST', path: '/chat/subscribe', body: {}, timeoutMs: 20_000 },
-        (d) => this.onSubData(st, d)
+        (d) => this.onSubData(st, gen, d)
       )
     } catch (err) {
-      client.close()
+      if (st.client === client) st.client = null
+      client.onClose = null
+      try {
+        client.close()
+      } catch {}
+      this.resetStream(st)
       throw err
+    }
+    if (st.disposed || st.generation !== gen) {
+      if (st.client === client) st.client = null
+      client.onClose = null
+      try {
+        client.close()
+      } catch {}
+      throw new Error('STALE_BINDING')
     }
     st.connected = true
     this.emit(st, { event: 'connection.changed', state: 'online' })
@@ -221,27 +401,42 @@ export class LightweightChatTransport implements ChatTransport {
     const client = st.client
     st.client = null
     st.connected = false
-    st.subBuf = ''
-    try {
-      client?.close()
-    } catch {}
+    this.resetStream(st)
+    if (client) {
+      client.onClose = null
+      try {
+        client.close()
+      } catch {}
+    }
     this.emit(st, { event: 'connection.changed', state: 'offline' })
     this.emit(st, { event: 'stream.interrupted', code: 'GATEWAY_CLOSED' })
-    if (st.listeners.size > 0) {
-      st.reconnectTimer = setTimeout(() => void this.reconnect(st), 2000)
+    if (st.listeners.size > 0 && !st.blockedReason) {
+      st.reconnectTimer = setTimeout(() => void this.reconnect(st), this.opts.reconnectDelayMs ?? 2000)
     }
   }
 
   private async reconnect(st: State): Promise<void> {
     st.reconnectTimer = null
-    if (st.disposed || st.listeners.size === 0) return
+    if (st.disposed || st.listeners.size === 0 || st.blockedReason) return
     try {
-      await this.openConnection(st)
+      const checked = await this.checkIdentity(st)
+      if (st.disposed || st.listeners.size === 0) return
+      if (!checked.ok) {
+        st.blockedReason = checked.code
+        this.emit(st, { event: 'connection.changed', state: checked.code === 'LOGIN_REQUIRED' ? 'login-required' : 'unknown' })
+        this.emit(st, { event: 'stream.interrupted', code: checked.code })
+        return
+      }
+      await this.openConnection(st, false)
       const history = await this.fetchHistory(st, { anchor: undefined } as HistoryQuery)
       this.emit(st, { event: 'history.synced', history })
-    } catch {
-      if (!st.disposed && st.listeners.size > 0) {
-        st.reconnectTimer = setTimeout(() => void this.reconnect(st), 4000)
+    } catch (err) {
+      // #7：历史读取/重连失败后释放本次新建的连接与订阅，再退避重试
+      if (st.client) this.dropClient(st)
+      this.log(st.accountId, 'reconnect-failed', { err: String(err instanceof Error ? err.message : err).slice(0, 100) })
+      if (!st.disposed && st.listeners.size > 0 && !st.blockedReason) {
+        if (st.reconnectTimer) clearTimeout(st.reconnectTimer)
+        st.reconnectTimer = setTimeout(() => void this.reconnect(st), this.opts.reconnectMaxDelayMs ?? 4000)
       }
     }
   }
@@ -255,17 +450,27 @@ export class LightweightChatTransport implements ChatTransport {
     }
     return () => {
       st.listeners.delete(receive)
-      // 空闲且没有待核对的发送：释放网关连接（恢复时管理器会重新 bind）
-      const unresolved = [...st.pending.values()].some((p) => !p.messageId && !p.unknown)
-      const streaming = [...st.recs.values()].some((r) => r.role === 'assistant' && !r.ended)
-      if (st.listeners.size === 0 && !st.disposed && !unresolved && !streaming) {
+      // 空闲且没有在途提交/流式回复：释放网关连接（恢复时管理器会重新 bind；未知项保留最小记录）
+      const submitting = [...st.pending.values()].some((p) => !p.unknown)
+      const streaming = [...st.recs.values()].some((r) => r.role !== 'user' && !r.ended)
+      if (st.listeners.size === 0 && !st.disposed && !submitting && !streaming) {
         this.closeAccount(st.accountId, st)
       }
     }
   }
 
-  private onSubData(st: State, d: Uint8Array): void {
-    st.subBuf += td.decode(d, { stream: true })
+  /** 断线期间通过历史显式关联确认的发送，待监听者挂上后补发一次 */
+  private onSubData(st: State, gen: number, d: Uint8Array): void {
+    if (st.disposed || st.generation !== gen) return
+    // #1：每个 State 独立 TextDecoder + 行缓冲，绝不共享可变解码器
+    const text = st.subDecoder.decode(d, { stream: true })
+    st.subBuf += text
+    st.subBufBytes += d.byteLength
+    if (st.subBufBytes > CACHE_LIMITS.subBufBytes) {
+      this.log(st.accountId, 'sub-buffer-overflow')
+      this.resetStream(st)
+      return
+    }
     for (;;) {
       const idx = st.subBuf.indexOf('\n')
       if (idx >= 0) {
@@ -279,12 +484,14 @@ export class LightweightChatTransport implements ChatTransport {
         try {
           const rec = JSON.parse(t) as unknown
           st.subBuf = ''
+          st.subBufBytes = 0
           this.handleRecord(st, rec)
           continue
         } catch {}
       }
       break
     }
+    st.subBufBytes = new TextEncoder().encode(st.subBuf).length
   }
 
   private handleRecordLine(st: State, line: string): void {
@@ -295,10 +502,30 @@ export class LightweightChatTransport implements ChatTransport {
     }
   }
 
+  private noteSessionId(st: State, sid: string | undefined): boolean {
+    if (!sid) return true
+    if (st.subscriptionSessionId && st.subscriptionSessionId !== sid) {
+      st.blockedReason = 'CONVERSATION_CHANGED'
+      this.log(st.accountId, 'session-changed')
+      this.emit(st, { event: 'connection.changed', state: 'unknown' })
+      this.emit(st, { event: 'stream.interrupted', code: 'CONVERSATION_CHANGED' })
+      return false
+    }
+    st.subscriptionSessionId = sid
+    return true
+  }
+
   private handleRecord(st: State, raw: unknown): void {
     const rec = obj(raw)
     if (!rec) return
-    if (rec.type === 'res' || rec.type === 'response') return // subscribe ack
+    if (rec.type === 'res' || rec.type === 'response') {
+      const payload = obj((rec as Record<string, unknown>).payload) ?? rec
+      if (!this.noteSessionId(st, str(payload.session_id) ?? str(payload.sessionId))) {
+        st.blockedReason = 'CONVERSATION_CHANGED'
+        this.dropClient(st)
+      }
+      return // subscribe ack
+    }
     if (rec.type !== 'event') return
     const event = str(rec.event)
     const payload = obj(rec.payload) ?? {}
@@ -306,7 +533,7 @@ export class LightweightChatTransport implements ChatTransport {
     if (!event || st.disposed) return
     switch (event) {
       case 'message.user':
-        this.onUserMessage(st, payload, ts)
+        this.onUserMessage(st, payload, ts, rec)
         break
       case 'message.assistant':
         this.onAssistantCanonical(st, payload, ts)
@@ -327,7 +554,7 @@ export class LightweightChatTransport implements ChatTransport {
       case 'delta.placeholder':
         {
           const id = str(payload.message_id)
-          if (id) this.ensureAssistant(st, id, ts)
+          if (id) this.ensureAssistant(st, id, ts, this.roleFor(st, payload, id), this.turnIdFor(st, payload, id))
         }
         break
       case 'delta.presentation':
@@ -340,50 +567,211 @@ export class LightweightChatTransport implements ChatTransport {
       case 'approvals.snapshot':
         this.onApprovals(st, payload)
         break
+      case 'task.status':
+        this.onTaskStatus(st, payload)
+        break
       default:
         break
     }
   }
 
+  // ---------- #6 缓存上限与淘汰 ----------
+  private nextClock(st: State): number {
+    return ++st.clock
+  }
+
+  private trimRecs(st: State): void {
+    if (st.recs.size <= CACHE_LIMITS.recs) return
+    const keep = new Set<string>()
+    for (const r of st.recs.values()) if (!r.ended) keep.add(r.messageId)
+    const ended = [...st.recs.values()].filter((r) => r.ended).sort((a, b) => a.at - b.at)
+    for (const r of ended) {
+      if (st.recs.size <= CACHE_LIMITS.recs) break
+      if (keep.has(r.messageId)) continue
+      st.recs.delete(r.messageId)
+      st.seqByMessage.delete(r.messageId)
+    }
+  }
+
+  private trimSeq(st: State): void {
+    if (st.seqByMessage.size <= CACHE_LIMITS.seqByMessage) return
+    for (const key of [...st.seqByMessage.keys()]) {
+      if (st.seqByMessage.size <= CACHE_LIMITS.seqByMessage) break
+      st.seqByMessage.delete(key)
+    }
+  }
+
+  private setVerified(st: State, sendId: string, messageId: string): void {
+    if (st.verified.has(sendId)) st.verified.delete(sendId)
+    st.verified.set(sendId, messageId)
+    if (st.verified.size > CACHE_LIMITS.verified) {
+      for (const key of [...st.verified.keys()]) {
+        if (st.verified.size <= CACHE_LIMITS.verified) break
+        st.verified.delete(key)
+      }
+    }
+  }
+
+  private releaseTrack(p: PendingSend | UnresolvedSend): void {
+    if ('text' in p) p.text = undefined
+    if ('baseline' in p) p.baseline = undefined
+  }
+
+  private unresolvedMap(accountId: string): Map<string, UnresolvedSend> {
+    let m = this.unresolvedByAccount.get(accountId)
+    if (!m) {
+      m = new Map()
+      this.unresolvedByAccount.set(accountId, m)
+    }
+    return m
+  }
+
+  private addUnresolved(accountId: string, p: PendingSend | UnresolvedSend): void {
+    const m = this.unresolvedMap(accountId)
+    const existing = m.get(p.sendId)
+    if (existing) m.delete(p.sendId)
+    const pText = 'text' in p ? p.text : undefined
+    const fp = 'fingerprint' in p && p.fingerprint ? p.fingerprint : pText ? fingerprint(cleanText(pText)) : undefined
+    m.set(p.sendId, {
+      sendId: p.sendId,
+      clientToken: p.clientToken,
+      deviceId: p.deviceId,
+      createdAt: p.createdAt,
+      ...(fp ? { fingerprint: fp } : {})
+    })
+    while (m.size > CACHE_LIMITS.unresolved) {
+      const oldest = m.keys().next().value
+      if (oldest == null) break
+      m.delete(oldest)
+    }
+  }
+
+  private evictPendingIfNeeded(st: State): void {
+    if (st.pending.size < CACHE_LIMITS.unresolved) return
+    const candidates = [...st.pending.values()].filter((p) => p.unknown || !!p.messageId).sort((a, b) => a.createdAt - b.createdAt)
+    for (const p of candidates) {
+      if (st.pending.size < CACHE_LIMITS.unresolved) break
+      if (p.timer) clearTimeout(p.timer)
+      this.releaseTrack(p)
+      this.addUnresolved(st.accountId, p)
+      st.pending.delete(p.sendId)
+    }
+  }
+
   private findSendForMessage(st: State, messageId: string): string | undefined {
-    const known = st.verified.get(messageId)
-    if (known) return known
     for (const [sendId, mid] of st.verified) if (mid === messageId) return sendId
     for (const [sendId, p] of st.pending) if (p.messageId === messageId) return sendId
     return undefined
   }
 
+  private findTrackByExplicit(
+    st: State,
+    payload: Record<string, unknown>,
+    raw?: Record<string, unknown>,
+    text?: string
+  ): PendingSend | UnresolvedSend | undefined {
+    const client = str(payload.client_message_id) ?? str(payload.clientMessageId) ?? str(payload.client_request_id) ??
+      str(payload.request_id) ?? str(raw?.client_message_id) ?? str(raw?.clientMessageId)
+    const node = str(payload.node_id) ?? str(payload.nodeId) ?? str(raw?.node_id) ?? str(raw?.nodeId)
+    if (!client && !node) return undefined
+    const all: Array<PendingSend | UnresolvedSend> = [...st.pending.values(), ...this.unresolvedMap(st.accountId).values()]
+    let matches: Array<PendingSend | UnresolvedSend> = []
+    if (client) {
+      const byClient = all.filter((t) => client === t.clientToken)
+      if (byClient.length) matches = byClient
+    }
+    if (!matches.length && node) {
+      // node_id 标识本机设备；多条未确认发送时用最小正文指纹进一步区分，仍不唯一则保留未知
+      matches = all.filter((t) => node === t.deviceId)
+    }
+    if (matches.length === 1) return matches[0]
+    if (matches.length > 1 && text != null) {
+      const fp = fingerprint(cleanText(text))
+      const byText = matches.filter((t) => {
+        const tText = 'text' in t ? t.text : undefined
+        const tf = 'fingerprint' in t && t.fingerprint ? t.fingerprint : tText ? fingerprint(cleanText(tText)) : undefined
+        return !!tf && tf.len === fp.len && tf.h1 === fp.h1 && tf.h2 === fp.h2
+      })
+      if (byText.length === 1) return byText[0]
+    }
+    return undefined
+  }
+
+  private findPendingByText(st: State, text: string): PendingSend[] {
+    const out: PendingSend[] = []
+    for (const p of st.pending.values()) {
+      if (p.unknown || p.messageId || !p.text) continue
+      if (sameSendText(p.text, text)) out.push(p)
+    }
+    return out
+  }
+
   private verifySend(st: State, sendId: string, messageId: string): void {
-    const prev = st.verified.get(sendId)
-    if (prev === messageId) return
-    st.verified.set(sendId, messageId)
+    const existing = st.verified.get(sendId)
+    if (existing === messageId) return
+    if (existing && existing !== messageId) {
+      this.log(st.accountId, 'send-id-conflict', { sendId })
+      this.emit(st, { event: 'stream.interrupted', code: 'SEND_ID_CONFLICT' })
+      return
+    }
+    this.setVerified(st, sendId, messageId)
     const pending = st.pending.get(sendId)
     if (pending) {
-      pending.messageId = messageId
       if (pending.timer) clearTimeout(pending.timer)
+      this.releaseTrack(pending)
+      st.pending.delete(sendId)
     }
+    this.unresolvedMap(st.accountId).delete(sendId)
     const rec = st.recs.get(messageId)
-    if (rec && !rec.sendId) rec.sendId = sendId
+    if (rec && !rec.sendId) {
+      rec.sendId = sendId
+      rec.version = this.nextClock(st)
+    }
     this.emit(st, { event: 'send.verified', sendId, messageId })
   }
 
-  private upsertUser(st: State, messageId: string, text: string, at: number, seqHint?: number, hasAttachment?: boolean): Rec {
-    if (seqHint != null) st.seqByMessage.set(messageId, seqHint)
-    let rec = st.recs.get(messageId)
-    let sendId = this.findSendForMessage(st, messageId)
-    if (!sendId) {
-      // 订阅可能先于 chat.stream 响应到达：按文本匹配待核对发送
-      for (const [id, p] of st.pending) {
-        if (p.messageId || p.unknown || p.baseline.has(messageId)) continue
-        if (!sameSendText(p.text, text)) continue
-        sendId = id
-        this.verifySend(st, id, messageId)
-        break
+  private upsertUser(
+    st: State,
+    messageId: string,
+    text: string,
+    at: number,
+    seqHint: number | undefined,
+    hasAttachment: boolean | undefined,
+    explicitTrack?: PendingSend | UnresolvedSend,
+    payload?: Record<string, unknown>
+  ): Rec {
+    if (seqHint != null) {
+      st.seqByMessage.set(messageId, seqHint)
+      this.trimSeq(st)
+    }
+    // #5：明确关系优先；正文相同只记候选，绝不直接确认投递
+    if (explicitTrack) {
+      this.verifySend(st, explicitTrack.sendId, messageId)
+    } else if (payload) {
+      const node = str(payload.node_id) ?? str(payload.nodeId)
+      for (const p of this.findPendingByText(st, text)) {
+        if (p.baseline?.has(messageId)) continue
+        // 明确来自别的设备（node_id 不同）时，不接受为本机候选
+        if (node && node !== p.deviceId) continue
+        p.candidates.add(messageId)
       }
     }
+    let rec = st.recs.get(messageId)
+    const sendId = this.findSendForMessage(st, messageId)
     if (!rec) {
-      rec = { messageId, role: 'user', text, revision: 1, ended: true, at, ...(sendId ? { sendId } : {}), ...(hasAttachment ? { hasAttachment } : {}) }
+      rec = {
+        messageId,
+        role: 'user',
+        text,
+        revision: 1,
+        ended: true,
+        at,
+        version: this.nextClock(st),
+        ...(sendId ? { sendId } : {}),
+        ...(hasAttachment ? { hasAttachment } : {})
+      }
       st.recs.set(messageId, rec)
+      this.trimRecs(st)
       this.emit(st, {
         event: 'message.start',
         messageId,
@@ -398,46 +786,127 @@ export class LightweightChatTransport implements ChatTransport {
     } else if (rec.text !== text) {
       rec.text = text
       rec.revision++
+      rec.version = this.nextClock(st)
       this.emit(st, { event: 'text.replace', messageId, revision: rec.revision, text })
     }
     return rec
   }
 
-  private onUserMessage(st: State, payload: Record<string, unknown>, ts: number): void {
+  private onUserMessage(st: State, payload: Record<string, unknown>, ts: number, raw?: Record<string, unknown>): void {
     const messageId = str(payload.message_id)
     if (!messageId) return
     const text = cleanText(payload.display_text ?? payload.content)
     const at = num(payload.occurred_at_ms) ?? num(payload.display_text_updated_at_ms) ?? ts
-    const hasAtt = (Array.isArray(payload.resources) && payload.resources.length > 0) || (Array.isArray(payload.presentations) && payload.presentations.length > 0)
-    this.upsertUser(st, messageId, text, at, num(payload.seq), hasAtt || undefined)
+    const hasAtt =
+      (Array.isArray(payload.resources) && payload.resources.length > 0) ||
+      (Array.isArray(payload.presentations) && payload.presentations.length > 0)
+    const explicit = this.findTrackByExplicit(st, payload, raw, text)
+    this.upsertUser(st, messageId, text, at, num(payload.seq), hasAtt || undefined, explicit, payload)
   }
 
-  private ensureAssistant(st: State, messageId: string, at: number, hasAttachment?: boolean): Rec {
+  private isSubtaskPayload(payload: Record<string, unknown>): boolean {
+    return (
+      payload.role === 'subtask' ||
+      payload.kind === 'subtask' ||
+      payload.message_type === 'subtask' ||
+      payload.messageType === 'subtask' ||
+      payload.is_subtask === true ||
+      payload.isSubtask === true
+    )
+  }
+
+  private turnIdFor(st: State, payload: Record<string, unknown>, messageId: string): string {
+    return (
+      str(payload.turn_id) ??
+      str(payload.turnId) ??
+      str(payload.reply_to_message_id) ??
+      str(payload.replyToMessageId) ??
+      st.lastAssistantTurn ??
+      messageId
+    )
+  }
+
+  private roleFor(st: State, payload: Record<string, unknown>, messageId: string): 'assistant' | 'subtask' {
+    const existing = st.recs.get(messageId)
+    if (existing && existing.role !== 'user') return existing.role
+    return this.isSubtaskPayload(payload) ? 'subtask' : 'assistant'
+  }
+
+  private ensureAssistant(
+    st: State,
+    messageId: string,
+    at: number,
+    role: 'assistant' | 'subtask' = 'assistant',
+    turnId?: string,
+    hasAttachment?: boolean,
+    parentId?: string
+  ): Rec {
     let rec = st.recs.get(messageId)
     if (rec) return rec
-    rec = { messageId, role: 'assistant', text: '', revision: 1, ended: false, turnId: messageId, at, ...(hasAttachment ? { hasAttachment } : {}) }
+    rec = {
+      messageId,
+      role,
+      text: '',
+      revision: 1,
+      ended: false,
+      turnId: turnId ?? messageId,
+      parentId,
+      at,
+      version: this.nextClock(st),
+      ...(hasAttachment ? { hasAttachment } : {})
+    }
     st.recs.set(messageId, rec)
-    st.lastAssistantTurn = messageId
+    if (role !== 'subtask') st.lastAssistantTurn = rec.turnId ?? messageId
+    this.trimRecs(st)
     this.emit(st, {
       event: 'message.start',
       messageId,
       revision: 1,
       at,
-      role: 'assistant',
+      role,
       text: '',
       ended: false,
-      turnId: messageId,
+      turnId: rec.turnId ?? messageId,
+      ...(parentId ? { parentId } : {}),
       ...(hasAttachment ? { hasAttachment } : {})
     })
     return rec
   }
 
-  private endAssistant(st: State, rec: Rec): void {
+  private turnBusy(st: State, turnId: string): boolean {
+    for (const t of st.activeTools.values()) if (t.turnId === turnId) return true
+    for (const tid of st.approvals.values()) if (tid === turnId) return true
+    return false
+  }
+
+  private canEndTurn(st: State, turnId: string): boolean {
+    if (this.turnBusy(st, turnId)) return false
+    for (const r of st.recs.values()) {
+      if (r.role === 'user') continue
+      const tid = r.turnId ?? r.messageId
+      if (tid === turnId && !r.ended) return false
+    }
+    return true
+  }
+
+  private emitTurnEnd(st: State, turnId: string): void {
+    if (st.turnEnded.has(turnId)) return
+    st.turnEnded.add(turnId)
+    if (st.turnEnded.size > CACHE_LIMITS.recs) {
+      const first = st.turnEnded.values().next().value
+      if (first != null) st.turnEnded.delete(first)
+    }
+    this.emit(st, { event: 'turn.end', turnId })
+  }
+
+  private endAssistant(st: State, rec: Rec, turnEvidence: boolean): void {
     if (rec.ended) return
     rec.ended = true
     rec.revision++
-    this.emit(st, { event: 'message.end', messageId: rec.messageId, revision: rec.revision, turnId: rec.turnId ?? rec.messageId })
-    this.emit(st, { event: 'turn.end', turnId: rec.turnId ?? rec.messageId })
+    rec.version = this.nextClock(st)
+    const turnId = rec.turnId ?? rec.messageId
+    this.emit(st, { event: 'message.end', messageId: rec.messageId, revision: rec.revision, turnId })
+    if (turnEvidence && rec.role !== 'subtask' && this.canEndTurn(st, turnId)) this.emitTurnEnd(st, turnId)
   }
 
   private onAssistantCanonical(st: State, payload: Record<string, unknown>, ts: number): void {
@@ -449,83 +918,148 @@ export class LightweightChatTransport implements ChatTransport {
     const hasAtt =
       (Array.isArray(payload.presentations) && payload.presentations.length > 0) ||
       (Array.isArray(payload.resources) && payload.resources.length > 0)
+    const role = this.roleFor(st, payload, messageId)
+    const turnId = this.turnIdFor(st, payload, messageId)
+    if (num(payload.seq) != null) {
+      st.seqByMessage.set(messageId, num(payload.seq)!)
+      this.trimSeq(st)
+    }
     let rec = st.recs.get(messageId)
-    if (seqHintPresent(payload)) st.seqByMessage.set(messageId, num(payload.seq) ?? 0)
     if (!rec) {
-      rec = { messageId, role: 'assistant', text, revision: 1, ended: ready, turnId: messageId, at, ...(hasAtt ? { hasAttachment: true } : {}) }
+      rec = {
+        messageId,
+        role,
+        text,
+        revision: 1,
+        ended: ready,
+        turnId,
+        at,
+        version: this.nextClock(st),
+        ...(hasAtt ? { hasAttachment: true } : {})
+      }
       st.recs.set(messageId, rec)
-      st.lastAssistantTurn = messageId
+      if (role !== 'subtask') st.lastAssistantTurn = turnId
       this.emit(st, {
         event: 'message.start',
         messageId,
         revision: 1,
         at,
-        role: 'assistant',
+        role,
         text,
         ended: ready,
-        turnId: messageId,
+        turnId,
         ...(hasAtt ? { hasAttachment: true } : {})
       })
-      if (ready) this.emit(st, { event: 'turn.end', turnId: messageId })
+      if (ready && role !== 'subtask' && this.canEndTurn(st, turnId)) this.emitTurnEnd(st, turnId)
       return
     }
     if (hasAtt) rec.hasAttachment = true
     if (rec.text !== text) {
-      rec.text = text
-      rec.revision++
-      this.emit(st, { event: 'text.replace', messageId, revision: rec.revision, turnId: messageId, text })
+      // #2：canonical 消息若短于本地正在流式累积的文本，视为旧快照，不回退
+      if (!(rec.text.startsWith(text) && text.length < rec.text.length && !ready)) {
+        rec.text = text
+        rec.revision++
+        rec.version = this.nextClock(st)
+        this.emit(st, { event: 'text.replace', messageId, revision: rec.revision, turnId, text })
+      }
     }
-    if (ready) this.endAssistant(st, rec)
+    if (ready) this.endAssistant(st, rec, true)
   }
 
   private onDeltaStart(st: State, payload: Record<string, unknown>, ts: number): void {
     const messageId = str(payload.message_id)
     if (!messageId) return
     const meta = obj(payload.metadata)
-    const at = num(meta?.started_at_ms) ?? ts
-    if (num(payload.message_seq) != null) st.seqByMessage.set(messageId, num(payload.message_seq)!)
-    this.ensureAssistant(st, messageId, at)
+    const at = num(meta?.started_at_ms) ?? num(payload.started_at_ms) ?? ts
+    if (num(payload.message_seq) != null) {
+      st.seqByMessage.set(messageId, num(payload.message_seq)!)
+      this.trimSeq(st)
+    }
+    const role = this.roleFor(st, payload, messageId)
+    const turnId = this.turnIdFor(st, payload, messageId)
+    const parentId = str(payload.parent_message_id) ?? str(payload.parentMessageId)
+    this.ensureAssistant(st, messageId, at, role, turnId, undefined, parentId)
   }
 
   private onDeltaTextAppend(st: State, payload: Record<string, unknown>, ts: number): void {
     const messageId = str(payload.message_id)
     if (!messageId) return
     const delta = rawText(payload.text)
-    const rec = this.ensureAssistant(st, messageId, ts)
+    const role = this.roleFor(st, payload, messageId)
+    const turnId = this.turnIdFor(st, payload, messageId)
+    const rec = this.ensureAssistant(st, messageId, ts, role, turnId)
     if (!delta) return
     if (rec.ended) return
     rec.text += delta
     rec.revision++
+    rec.version = this.nextClock(st)
     this.emit(st, { event: 'text.append', messageId, revision: rec.revision, turnId: rec.turnId ?? messageId, text: delta })
   }
 
   private onDeltaMessageDone(st: State, payload: Record<string, unknown>, ts: number): void {
     const messageId = str(payload.message_id)
     if (!messageId) return
-    const rec = this.ensureAssistant(st, messageId, ts)
+    const role = this.roleFor(st, payload, messageId)
+    const turnId = this.turnIdFor(st, payload, messageId)
+    const rec = this.ensureAssistant(st, messageId, ts, role, turnId)
     const finalText = extractTranscriptText(payload, messageId)
     if (finalText != null && finalText !== rec.text) {
       rec.text = finalText
       rec.revision++
+      rec.version = this.nextClock(st)
       this.emit(st, { event: 'text.replace', messageId, revision: rec.revision, turnId: rec.turnId ?? messageId, text: finalText })
     }
     const status = str(payload.status)
-    if (status && status !== 'completed' && !rec.ended) {
+    const completed = !status || status === 'completed'
+    // #3：先结束当前气泡，再标记中断（不等于整轮正常结束），避免中断事件让 message.end 被丢弃
+    this.endAssistant(st, rec, completed)
+    if (!completed && status) {
       this.emit(st, { event: 'stream.interrupted', code: `CHAT_${status.toUpperCase()}` })
     }
-    this.endAssistant(st, rec)
   }
 
   private onDeltaTool(st: State, running: boolean, payload: Record<string, unknown>, ts: number): void {
     const messageId = str(payload.message_id)
-    const turnId = messageId && (st.recs.has(messageId) || messageId.startsWith('assistant-msg')) ? messageId : (st.lastAssistantTurn ?? 'main-tools')
-    if (messageId && messageId.startsWith('assistant-msg')) this.ensureAssistant(st, messageId, ts)
+    const rec = messageId ? st.recs.get(messageId) : undefined
+    const explicitTurn =
+      str(payload.turn_id) ?? str(payload.turnId) ?? str(payload.reply_to_message_id) ?? str(payload.replyToMessageId)
+    const turnId = explicitTurn ?? rec?.turnId ?? st.lastAssistantTurn ?? (messageId || 'main-tools')
+    if (messageId && messageId.startsWith('assistant-msg') && !rec) {
+      this.ensureAssistant(st, messageId, ts, this.roleFor(st, payload, messageId), turnId)
+    }
     const call = obj(payload.tool_call) ?? obj(payload.toolCall) ?? obj(payload.call)
     const workId =
-      str(payload.tool_call_id) ?? str(payload.toolCallId) ?? str(call?.id) ?? str(payload.id) ?? `${str(payload.name) ?? 'tool'}:${num(payload.tool_seq) ?? st.seq}`
-    if (running) st.activeTools.set(workId, { turnId, kind: 'tool' })
+      str(payload.tool_call_id) ??
+      str(payload.toolCallId) ??
+      str(call?.id) ??
+      str(payload.id) ??
+      `${str(payload.name) ?? 'tool'}:${num(payload.tool_seq) ?? st.seq}`
+    const kind: 'tool' | 'subtask' = this.isSubtaskPayload(payload) ? 'subtask' : 'tool'
+    if (running) st.activeTools.set(workId, { turnId, kind })
     else st.activeTools.delete(workId)
-    this.emit(st, { event: 'tool.changed', turnId, workId, kind: 'tool', running })
+    this.emit(st, { event: 'tool.changed', turnId, workId, kind, running })
+  }
+
+  private onTaskStatus(st: State, payload: Record<string, unknown>): void {
+    const taskId = str(payload.task_id) ?? str(payload.taskId)
+    const status = str(payload.status)
+    if (!taskId || !status) return
+    const workId = `task:${taskId}`
+    const turnId = str(payload.reply_to_message_id) ?? st.lastAssistantTurn ?? `task:${taskId}`
+    const done = ['completed', 'interrupted', 'errored', 'shutdown', 'cancelled', 'failed'].includes(status)
+    if (!done) {
+      st.activeTools.set(workId, { turnId, kind: 'tool' })
+      this.emit(st, { event: 'tool.changed', turnId, workId, kind: 'tool', running: true })
+    } else {
+      if (st.activeTools.delete(workId)) {
+        this.emit(st, { event: 'tool.changed', turnId, workId, kind: 'tool', running: false })
+      }
+      // 明确的 task 完成信号可作为整轮结束证据（仍需无其他在途工作/未结束气泡）
+      const hasEnded = [...st.recs.values()].some(
+        (r) => r.role !== 'user' && r.ended && (r.turnId ?? r.messageId) === turnId
+      )
+      if (hasEnded && this.canEndTurn(st, turnId)) this.emitTurnEnd(st, turnId)
+    }
   }
 
   private onApprovals(st: State, payload: Record<string, unknown>): void {
@@ -538,14 +1072,15 @@ export class LightweightChatTransport implements ChatTransport {
     }
     for (const id of ids) {
       if (!st.approvals.has(id)) {
-        st.approvals.add(id)
-        this.emit(st, { event: 'approval.required', turnId: `approval:${id}`, workId: id })
+        const turnId = str(payload.turn_id) ?? st.lastAssistantTurn ?? `approval:${id}`
+        st.approvals.set(id, turnId)
+        this.emit(st, { event: 'approval.required', turnId, workId: id })
       }
     }
-    for (const id of [...st.approvals]) {
+    for (const [id, turnId] of [...st.approvals]) {
       if (!ids.has(id)) {
         st.approvals.delete(id)
-        this.emit(st, { event: 'tool.changed', turnId: `approval:${id}`, workId: id, kind: 'tool', running: false })
+        this.emit(st, { event: 'tool.changed', turnId, workId: id, kind: 'approval', running: false })
       }
     }
   }
@@ -559,35 +1094,76 @@ export class LightweightChatTransport implements ChatTransport {
       const seq = st.seqByMessage.get(before)
       if (seq != null) path += `&before_seq=${seq}`
     }
+    const requestClock = st.clock
     const res = await client.http({ verb: 'GET', path, timeoutMs: 20_000 })
     if (res.status < 200 || res.status >= 300) throw new Error(`CHAT_HISTORY_HTTP_${res.status}`)
     const body = parseJson(res.text)
     if (!body) throw new Error('CHAT_HISTORY_BAD_JSON')
     if (body.ok === false) throw new Error('CHAT_HISTORY_FAILED')
     const result = obj(body.result) ?? body
+    this.noteSessionId(st, str(result.session_id) ?? str(result.sessionId) ?? str(body.session_id))
     if (num(result.transcript_revision) != null) st.transcriptRevision = num(result.transcript_revision)!
     const events = Array.isArray(result.chat_events) ? (result.chat_events as unknown[]) : []
-    const byId = new Map<string, { messageId: string; role: 'user' | 'assistant'; text: string; seq: number; at: number; hasAttachment?: boolean }>()
+    interface RawRow {
+      messageId: string
+      role: 'user' | 'assistant' | 'subtask'
+      text: string
+      seq: number
+      at: number
+      hasAttachment?: boolean
+      ended: boolean
+      turnId: string
+      parentId?: string
+      explicit?: PendingSend | UnresolvedSend
+    }
+    const byId = new Map<string, RawRow>()
     for (const rawEv of events) {
       const ev = obj(rawEv)
       if (!ev) continue
-      const name = str(ev.event_name)
+      const name = str(ev.event_name) ?? str(ev.event)
       const payload = obj(ev.payload) ?? {}
       const messageId = str(ev.message_id) ?? str(payload.message_id)
       if (!messageId) continue
       const seq = num(payload.seq) ?? num(ev.seq) ?? 0
       if (name === 'message.user' || name === 'message.assistant') {
         const text = cleanText(ev.display_text ?? payload.display_text ?? ev.content ?? payload.content)
-        const role: 'user' | 'assistant' = name === 'message.user' ? 'user' : 'assistant'
-        const at = num(ev.occurred_at_ms) ?? num(ev.display_text_updated_at_ms) ?? Date.now()
+        const role: 'user' | 'assistant' | 'subtask' =
+          name === 'message.user'
+            ? 'user'
+            : this.isSubtaskPayload(payload) || this.isSubtaskPayload(ev)
+              ? 'subtask'
+              : 'assistant'
+        const at = num(ev.occurred_at_ms) ?? num(payload.occurred_at_ms) ?? num(ev.display_text_updated_at_ms) ?? num(payload.display_text_updated_at_ms) ?? Date.now()
         const hasAtt =
           (Array.isArray(ev.presentations) && ev.presentations.length > 0) ||
           (Array.isArray(ev.resources) && ev.resources.length > 0) ||
           (Array.isArray(payload.presentations) && payload.presentations.length > 0) ||
           (Array.isArray(payload.resources) && payload.resources.length > 0)
+        const readyFlag = ev.display_text_ready ?? payload.display_text_ready
+        const ended = role === 'user' ? true : readyFlag !== false
+        const turnId =
+          str(payload.reply_to_message_id) ??
+          str(payload.replyToMessageId) ??
+          str(ev.reply_to_message_id) ??
+          str(payload.turn_id) ??
+          messageId
+        const explicit =
+          name === 'message.user' ? this.findTrackByExplicit(st, payload, ev, text) : undefined
         const prev = byId.get(messageId)
-        byId.set(messageId, { messageId, role, text, seq, at, hasAttachment: hasAtt || prev?.hasAttachment || undefined })
+        byId.set(messageId, {
+          messageId,
+          role,
+          text,
+          seq,
+          at,
+          hasAttachment: hasAtt || prev?.hasAttachment || undefined,
+          ended,
+          turnId,
+          parentId: str(payload.parent_message_id) ?? prev?.parentId,
+          explicit: explicit ?? prev?.explicit
+        })
         st.seqByMessage.set(messageId, seq)
+        this.trimSeq(st)
       } else if (name === 'delta.presentation') {
         const prev = byId.get(messageId)
         if (prev) prev.hasAttachment = true
@@ -595,31 +1171,86 @@ export class LightweightChatTransport implements ChatTransport {
     }
     const rows = [...byId.values()].sort((a, b) => a.seq - b.seq)
     const messages: Message[] = rows.map((r) => {
+      if (r.explicit) {
+        this.verifySend(st, r.explicit.sendId, r.messageId)
+      }
       let rec = st.recs.get(r.messageId)
+      const serverEnded = r.ended
       if (!rec) {
         rec = {
           messageId: r.messageId,
           role: r.role,
           text: r.text,
           revision: 1,
-          ended: true,
+          ended: serverEnded,
           at: r.at,
-          ...(r.role === 'assistant' ? { turnId: r.messageId } : {}),
+          version: this.nextClock(st),
+          ...(r.role !== 'user' ? { turnId: r.turnId } : {}),
+          ...(r.parentId ? { parentId: r.parentId } : {}),
           ...(r.hasAttachment ? { hasAttachment: true } : {})
         }
         st.recs.set(r.messageId, rec)
-      } else if (r.hasAttachment) rec.hasAttachment = true
-      return {
+      } else {
+        if (r.hasAttachment) rec.hasAttachment = true
+        if (rec.role === 'user' && r.role !== 'user') rec.role = r.role
+        // #2：历史合并——修复中断回复、补齐终态；请求期间已有新增量时只接受延长，不回退
+        const staleDuringRequest = rec.version > requestClock
+        let changed = false
+        if (!staleDuringRequest) {
+          if (serverEnded && !rec.ended) {
+            if (r.text !== rec.text) {
+              rec.text = r.text
+              changed = true
+            }
+            rec.ended = true
+            changed = true
+          } else if (r.text === rec.text) {
+            // 无变化
+          } else if (r.text.startsWith(rec.text)) {
+            rec.text = r.text
+            changed = true
+          } else if (rec.text.startsWith(r.text) && rec.text.length > r.text.length) {
+            // 本地更完整，保留本地
+          } else if (serverEnded && rec.ended) {
+            rec.text = r.text
+            changed = true
+          } else if (!rec.ended) {
+            rec.text = r.text
+            changed = true
+          }
+          if (r.turnId && (!rec.turnId || rec.role !== 'user')) rec.turnId = r.turnId
+        } else {
+          // 请求期间有新增量：只允许 canonical 延长当前文本/补齐终态，绝不缩短或回退
+          if (serverEnded && !rec.ended && r.text.startsWith(rec.text)) {
+            if (r.text.length > rec.text.length) {
+              rec.text = r.text
+              changed = true
+            }
+            rec.ended = true
+            changed = true
+          } else if (r.text.startsWith(rec.text) && r.text.length > rec.text.length && !serverEnded) {
+            // 只延长不算终态，保守跳过
+          }
+        }
+        if (changed) {
+          rec.revision++
+          rec.version = this.nextClock(st)
+        }
+      }
+      const out: Message = {
         messageId: r.messageId,
         revision: rec.revision,
         at: r.at,
-        role: r.role,
+        role: rec.role,
         text: rec.text,
         ended: rec.ended,
-        ...(r.role === 'assistant' ? { turnId: r.messageId } : {}),
+        ...(rec.role !== 'user' ? { turnId: rec.turnId ?? r.turnId } : {}),
+        ...(rec.parentId ? { parentId: rec.parentId } : {}),
         ...(rec.hasAttachment ? { hasAttachment: true } : {})
       }
+      return out
     })
+    this.trimRecs(st)
     let window = messages
     if (before) {
       const end = messages.findIndex((m) => m.messageId === before)
@@ -629,12 +1260,19 @@ export class LightweightChatTransport implements ChatTransport {
       window = messages.slice(-30)
     }
     const active: Work[] = [
-      ...[...st.approvals].map((id) => ({ turnId: `approval:${id}`, workId: id, kind: 'approval' as const })),
+      ...[...st.approvals.entries()].map(([id, turnId]) => ({ turnId, workId: id, kind: 'approval' as const })),
       ...[...st.activeTools.entries()].map(([workId, t]) => ({ turnId: t.turnId, workId, kind: t.kind }))
     ]
-    const endedTurns = window.filter((m) => m.role === 'assistant' && m.ended).map((m) => m.turnId ?? m.messageId)
+    const endedSet = new Set<string>()
+    for (const m of window) {
+      if (m.role === 'user' || !m.ended) continue
+      const tid = m.turnId ?? m.messageId
+      if (active.some((w) => w.turnId === tid)) continue
+      if (window.some((x) => x.role !== 'user' && !x.ended && (x.turnId ?? x.messageId) === tid)) continue
+      endedSet.add(tid)
+    }
     const anchor = 'anchor' in query ? query.anchor : undefined
-    return { anchor, messages: window, active, endedTurns }
+    return { anchor, messages: window, active, endedTurns: [...endedSet] }
   }
 
   readHistory(binding: Binding, query: HistoryQuery): Promise<History> {
@@ -647,6 +1285,11 @@ export class LightweightChatTransport implements ChatTransport {
     if (!p || p.messageId || p.unknown) return
     p.unknown = true
     if (p.timer) clearTimeout(p.timer)
+    p.timer = null
+    // #6：未知项只保留最小核对信息，释放正文与基线集合
+    this.addUnresolved(st.accountId, p)
+    this.releaseTrack(p)
+    st.pending.delete(sendId)
     this.emit(st, { event: 'send.unknown', sendId })
   }
 
@@ -657,13 +1300,28 @@ export class LightweightChatTransport implements ChatTransport {
       this.emit(st, { event: 'send.failed', sendId: send.sendId })
       throw new Error('GATEWAY_NOT_CONNECTED')
     }
+    // #4：发送前核对当前登录身份与主会话，身份不明/变化时绝不提交
+    const checked = await this.checkIdentity(st)
+    if (!checked.ok) {
+      // 先标本次发送在提交前失败，再广播连接状态，避免观察中的发送被误标为 unknown
+      this.emit(st, { event: 'send.failed', sendId: send.sendId })
+      this.emit(st, { event: 'connection.changed', state: checked.code === 'LOGIN_REQUIRED' ? 'login-required' : 'unknown' })
+      this.emit(st, { event: 'stream.interrupted', code: checked.code })
+      throw new Error(checked.code)
+    }
+    if (st.verified.has(send.sendId) || st.pending.has(send.sendId)) throw new Error('INVALID_SEND')
     const baseline = new Set([...st.recs.values()].filter((r) => r.role === 'user').map((r) => r.messageId))
     this.emit(st, { event: 'send.observed', sendId: send.sendId })
     this.emit(st, { event: 'send.submitted', sendId: send.sendId })
+    this.evictPendingIfNeeded(st)
     const pending: PendingSend = {
-      text: send.text,
+      sendId: send.sendId,
+      clientToken: crypto.randomUUID(),
+      deviceId: st.deviceId,
       createdAt: Date.now(),
+      text: send.text,
       baseline,
+      candidates: new Set(),
       timer: setTimeout(() => this.markSendUnknown(st, send.sendId), 25_000)
     }
     st.pending.set(send.sendId, pending)
@@ -677,12 +1335,25 @@ export class LightweightChatTransport implements ChatTransport {
       const data = res.status >= 200 && res.status < 300 ? parseJson(res.text) : null
       const messageId = data && typeof data.message_id === 'string' ? data.message_id : undefined
       if (messageId) {
+        const serverSid = data ? (str(data.session_id) ?? str(data.sessionId)) : undefined
+        if (!this.noteSessionId(st, serverSid)) {
+          this.markSendUnknown(st, send.sendId)
+          throw new Error('CONVERSATION_CHANGED')
+        }
+        // #5：服务端明确返回本次提交对应的消息 ID；若已有更强关联指向另一个 ID，视为冲突保留未知
+        const prev = st.verified.get(send.sendId)
+        if (prev && prev !== messageId) {
+          pending.conflict = true
+          this.markSendUnknown(st, send.sendId)
+          throw new Error('SEND_ID_CONFLICT')
+        }
         this.verifySend(st, send.sendId, messageId)
         return send.sendId
       }
       this.markSendUnknown(st, send.sendId)
       throw new Error(`CHAT_STREAM_FAILED_${res.status}`)
     } catch (err) {
+      if (st.verified.has(send.sendId)) return send.sendId
       this.markSendUnknown(st, send.sendId)
       throw err instanceof Error ? err : new Error(String(err))
     }
@@ -693,16 +1364,21 @@ export class LightweightChatTransport implements ChatTransport {
     const known = st.verified.get(sendId)
     if (known) return known
     const pending = st.pending.get(sendId)
-    if (!pending) return undefined
-    if (pending.messageId) return pending.messageId
+    const unresolved = this.unresolvedMap(st.accountId).get(sendId)
+    if (!pending && !unresolved) return undefined
+    if (pending?.messageId) return pending.messageId
+    if (pending?.conflict) return undefined
     try {
+      // #5：只用服务端明确关联（消息 ID/节点标识）；同文正文只能作为候选，不能确认
       const history = await this.fetchHistory(st, { anchor: undefined } as HistoryQuery)
-      const hits = history.messages.filter(
-        (m) => m.role === 'user' && !pending.baseline.has(m.messageId) && sameSendText(pending.text, m.text)
-      )
-      if (hits.length !== 1) return undefined
-      this.verifySend(st, sendId, hits[0].messageId)
-      return hits[0].messageId
+      const still = st.verified.get(sendId)
+      if (still) return still
+      if (this.unresolvedMap(st.accountId).get(sendId)) {
+        // 历史事件里显式关联会在 fetchHistory 中 verifySend；仍无结果就保留未知
+        return undefined
+      }
+      void history
+      return pending?.messageId
     } catch {
       return undefined
     }
@@ -714,29 +1390,93 @@ export class LightweightChatTransport implements ChatTransport {
     st.disposed = true
     if (st.reconnectTimer) clearTimeout(st.reconnectTimer)
     st.reconnectTimer = null
-    for (const p of st.pending.values()) if (p.timer) clearTimeout(p.timer)
+    for (const p of st.pending.values()) {
+      if (p.timer) clearTimeout(p.timer)
+      p.timer = null
+      // 未确认的发送保留最小未知记录，切组/重开后可继续核对
+      if (!p.messageId) this.addUnresolved(accountId, p)
+      this.releaseTrack(p)
+    }
+    st.pending.clear()
     const client = st.client
     st.client = null
     st.connected = false
     st.listeners.clear()
-    try {
-      client?.close()
-    } catch {}
+    this.resetStream(st)
+    if (client) {
+      client.onClose = null
+      try {
+        client.close()
+      } catch {}
+    }
     this.states.delete(accountId)
   }
 
   removeAccount(accountId: string): void {
+    this.closeAccount(accountId)
+    this.unresolvedByAccount.delete(accountId)
+  }
+
+  releaseAccount(accountId: string): void {
     this.closeAccount(accountId)
   }
 
   dispose(): void {
     for (const id of [...this.states.keys()]) this.closeAccount(id)
     this.states.clear()
+    this.unresolvedByAccount.clear()
   }
-}
 
-function seqHintPresent(payload: Record<string, unknown>): boolean {
-  return num(payload.seq) != null
+  /** 测试/诊断用：查看各缓存与资源计数（不含正文/凭据） */
+  debugStats(): Record<string, number> {
+    let recs = 0
+    let seq = 0
+    let pending = 0
+    let pendingTextChars = 0
+    let pendingBaseline = 0
+    let verified = 0
+    let activeTools = 0
+    let approvals = 0
+    let clients = 0
+    let listeners = 0
+    let timers = 0
+    let subBufChars = 0
+    for (const st of this.states.values()) {
+      recs += st.recs.size
+      seq += st.seqByMessage.size
+      pending += st.pending.size
+      verified += st.verified.size
+      activeTools += st.activeTools.size
+      approvals += st.approvals.size
+      if (st.client) clients++
+      listeners += st.listeners.size
+      if (st.reconnectTimer) timers++
+      subBufChars += st.subBuf.length
+      for (const p of st.pending.values()) {
+        pendingTextChars += p.text?.length ?? 0
+        pendingBaseline += p.baseline?.size ?? 0
+        if (p.timer) timers++
+      }
+    }
+    let unresolved = 0
+    for (const m of this.unresolvedByAccount.values()) unresolved += m.size
+    return {
+      states: this.states.size,
+      clients,
+      listeners,
+      timers,
+      recs,
+      seqByMessage: seq,
+      pending,
+      pendingTextChars,
+      pendingBaseline,
+      unresolved,
+      verified,
+      activeTools,
+      approvals,
+      subBufChars
+    }
+  }
 }
 
 function extractTranscriptText(payload: Record<string, unknown>, messageId: string): string | null {

@@ -1,0 +1,630 @@
+// 生产 LightweightChatTransport 经可注入模拟网关的回归测试（评审返工清单 P0/P1）。
+// 不触真实网络/账号；所有事件均为脱敏样本。
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { ChatManager } from '../src/main/chat/manager.ts'
+import { ChatSession } from '../src/main/chat/session.ts'
+import { LightweightChatTransport, CACHE_LIMITS } from '../src/main/chat/lightweight/transport.ts'
+import { MockChatTransport } from '../src/main/chat/mock.ts'
+import { MockGatewayHub, bytesOf, splitBytes, ndjson, httpJson } from './lightweightMockGateway.mjs'
+
+const wait = (ms) => new Promise((r) => setTimeout(r, ms))
+async function waitFor(fn, ms = 1200, step = 5) {
+  const end = Date.now() + ms
+  let last
+  for (;;) {
+    try {
+      last = await fn()
+      if (last) return last
+    } catch (e) {
+      last = e
+    }
+    if (Date.now() > end) throw new Error('waitFor timeout: ' + String(last))
+    await wait(step)
+  }
+}
+
+function setup() {
+  const hub = new MockGatewayHub()
+  const transport = new LightweightChatTransport({
+    identityProvider: (id) => hub.identity(id),
+    createGateway: (id) => hub.createClient(id),
+    reconnectDelayMs: 12,
+    reconnectMaxDelayMs: 18,
+    log: () => {}
+  })
+  const bindings = new Map()
+  const origBind = transport.bind.bind(transport)
+  transport.bind = async (id) => {
+    const b = await origBind(id)
+    bindings.set(id, b)
+    return b
+  }
+  const manager = new ChatManager({
+    channel: () => 'lightweight',
+    createTransport: () => transport,
+    onSnapshot: () => {}
+  })
+  return { hub, transport, manager, bindings }
+}
+
+const historyEvent = (name, messageId, text, seq, extra = {}, payload = {}) => ({
+  event_name: name,
+  message_id: messageId,
+  display_text: text,
+  seq,
+  occurred_at_ms: seq,
+  payload: { seq, ...payload },
+  ...extra
+})
+
+// ---------- P0-1 ----------
+test('#1 八路中文/Emoji/JSON 交错分块解码互不污染，单路断线重连后解码器重置', async () => {
+  const { hub, transport, manager, bindings } = setup()
+  const ids = ['a1', 'a2', 'a3', 'a4', 'a5', 'a6', 'a7', 'a8']
+  hub.setHistory('a1', [historyEvent('message.user', 'hist-1', '普通响应😀中文\n第二行', 1)])
+  for (const id of ids) await manager.setVisible(id, true)
+  await wait(15)
+
+  const streams = ids.map((id, i) => {
+    const records = [
+      { type: 'event', event: 'message.user', payload: { message_id: `u-${i}`, display_text: `账号${i}：你好😀\n第二行"引号"`, seq: 10 + i }, seq: 1, ts_ms: 1 },
+      { type: 'event', event: 'delta.message_start', payload: { message_id: `m-${i}`, reply_to_message_id: `u-${i}` }, seq: 2, ts_ms: 2 },
+      { type: 'event', event: 'delta.text_append', payload: { message_id: `m-${i}`, text: `回复${i}：中文🙂与emoji🚀\n换行`, message_seq: 20 + i }, seq: 3, ts_ms: 3 },
+      { type: 'event', event: 'delta.message_done', payload: { message_id: `m-${i}`, status: 'completed' }, seq: 4, ts_ms: 4 }
+    ]
+    const all = new Uint8Array(records.reduce((a, r) => a + ndjson(r).length, 0))
+    let o = 0
+    for (const r of records) {
+      const b = ndjson(r)
+      all.set(b, o)
+      o += b.length
+    }
+    return splitBytes(all, [1, 2, 3, 5, 7])
+  })
+
+  // 交错推送每路的分块，期间穿插普通 JSON 响应读取
+  let ordinaryChecked = false
+  const maxLen = Math.max(...streams.map((s) => s.length))
+  for (let k = 0; k < maxLen; k++) {
+    for (let i = 0; i < ids.length; i++) {
+      const chunk = streams[i][k]
+      if (chunk) hub.pushRaw(ids[i], chunk)
+    }
+    if (k === 20 && !ordinaryChecked) {
+      ordinaryChecked = true
+      const hist = await transport.readHistory(bindings.get('a1'), {})
+      assert.equal(hist.messages[0].text, '普通响应😀中文\n第二行')
+      assert.ok(!hist.messages[0].text.includes('\uFFFD'))
+    }
+  }
+  await wait(10)
+  for (let i = 0; i < ids.length; i++) {
+    const snap = manager.snapshot(ids[i])
+    const user = snap.messages.find((m) => m.messageId === `u-${i}`)
+    const assistant = snap.messages.find((m) => m.messageId === `m-${i}`)
+    assert.equal(user?.text, `账号${i}：你好😀\n第二行"引号"`)
+    assert.equal(assistant?.text, `回复${i}：中文🙂与emoji🚀\n换行`)
+    assert.equal(assistant?.ended, true)
+    assert.ok(!snap.messages.some((m) => m.text.includes('\uFFFD')), `账号${i} 出现替换字符`)
+  }
+
+  // 单路推入半截 UTF-8/JSON 后断线：重连后旧缓冲清空，新消息完整
+  const partial = bytesOf(JSON.stringify({ type: 'event', event: 'message.user', payload: { message_id: 'stale-half', display_text: '半截中' } }) + '\n')
+  // 截断在“中”的 UTF-8 字节中间
+  const idx = partial.indexOf(0xe4)
+  hub.pushRaw('a3', partial.slice(0, idx + 1))
+  hub.disconnect('a3')
+  await waitFor(() => manager.snapshot('a3').connection === 'offline')
+  await waitFor(() => manager.snapshot('a3').connection === 'online')
+  await waitFor(() => hub.activeSubscriptions('a3') === 1)
+  hub.pushEvent('a3', 'message.user', { message_id: 'after-reconnect', display_text: '重连后中文😀', seq: 999 })
+  await waitFor(() => manager.snapshot('a3').messages.some((m) => m.messageId === 'after-reconnect'))
+  const snap3 = manager.snapshot('a3')
+  assert.equal(snap3.messages.find((m) => m.messageId === 'after-reconnect')?.text, '重连后中文😀')
+  assert.ok(!snap3.messages.some((m) => m.text.includes('\uFFFD')))
+  assert.ok(!snap3.messages.some((m) => m.messageId === 'stale-half'))
+  manager.dispose()
+  transport.dispose()
+})
+
+// ---------- P0-2 ----------
+test('#2 断线后完整历史修复半条回复；迟到的旧历史不回退新增量', async () => {
+  const { hub, transport, manager } = setup()
+  await manager.setVisible('bob', true)
+  await waitFor(() => manager.snapshot('bob').messages.length === 0)
+
+  hub.pushEvent('bob', 'message.user', { message_id: 'u1', display_text: '问题', seq: 1 })
+  hub.pushEvent('bob', 'delta.message_start', { message_id: 'm1', reply_to_message_id: 'u1' }, { seq: 2 })
+  hub.pushEvent('bob', 'delta.text_append', { message_id: 'm1', text: '半条', message_seq: 2 }, { seq: 3 })
+  await waitFor(() => manager.snapshot('bob').messages.some((m) => m.messageId === 'm1' && m.text === '半条'))
+  assert.equal(manager.snapshot('bob').messages.find((m) => m.messageId === 'm1').ended, false)
+
+  hub.disconnect('bob')
+  await waitFor(() => manager.snapshot('bob').connection === 'offline')
+  hub.setHistory('bob', [
+    historyEvent('message.user', 'u1', '问题', 1),
+    historyEvent('message.assistant', 'm1', '半条已由服务端补全😀', 2, {}, { reply_to_message_id: 'u1', display_text_ready: true })
+  ])
+  await waitFor(() => {
+    const m = manager.snapshot('bob').messages.find((x) => x.messageId === 'm1')
+    return m && m.text === '半条已由服务端补全😀' && m.ended === true
+  })
+  const fixed = manager.snapshot('bob')
+  assert.equal(fixed.connection, 'online')
+  assert.equal(fixed.messages.filter((m) => m.messageId === 'm1').length, 1, '不能重复消息')
+  assert.equal(fixed.messages.find((m) => m.messageId === 'm1').ended, true)
+
+  // 旧历史晚于新增量到达：新增量不能被回退
+  hub.pushEvent('bob', 'delta.message_start', { message_id: 'm2', reply_to_message_id: 'u2' })
+  hub.pushEvent('bob', 'delta.text_append', { message_id: 'm2', text: '初', message_seq: 3 })
+  await waitFor(() => manager.snapshot('bob').messages.some((m) => m.messageId === 'm2'))
+  let releaseHistory
+  const gate = new Promise((r) => (releaseHistory = r))
+  hub.setHistoryHandler('bob', async () => {
+    await gate
+    return httpJson({
+      ok: true,
+      result: {
+        channel: 'main',
+        session_id: 'sess-main',
+        transcript_revision: 2,
+        chat_events: [historyEvent('message.assistant', 'm2', '初', 3, {}, { reply_to_message_id: 'u2', display_text_ready: false })]
+      }
+    })
+  })
+  const syncP = manager.sync('bob')
+  await waitFor(() => hub.historyRequests.some((r) => r.accountId === 'bob' && r.init.path.includes('limit=30')))
+  await wait(10)
+  hub.pushEvent('bob', 'delta.text_append', { message_id: 'm2', text: '新增量', message_seq: 3 })
+  await waitFor(() => manager.snapshot('bob').messages.find((m) => m.messageId === 'm2')?.text === '初新增量')
+  releaseHistory()
+  await syncP
+  await wait(10)
+  const after = manager.snapshot('bob').messages.find((m) => m.messageId === 'm2')
+  assert.equal(after.text, '初新增量', '旧历史不能回退新增量')
+  assert.equal(manager.snapshot('bob').messages.filter((m) => m.messageId === 'm2').length, 1)
+  manager.dispose()
+  transport.dispose()
+})
+
+test('#2 会话层版本合并：低版本旧历史不覆盖、不删除本地新消息', () => {
+  const binding = { accountId: 'a', conversationId: 'main', epoch: 1 }
+  const s = new ChatSession(binding)
+  let seq = 0
+  const apply = (payload) => s.apply({ ...binding, seq: ++seq, ...payload })
+  apply({ event: 'history.synced', history: { messages: [], active: [], endedTurns: [] } })
+  apply({ event: 'message.start', messageId: 'm1', revision: 1, at: 1, role: 'assistant', text: '半', ended: false, turnId: 'u1' })
+  apply({ event: 'text.append', messageId: 'm1', revision: 2, text: '条新增', turnId: 'u1' })
+  apply({ event: 'message.start', messageId: 'm2', revision: 1, at: 2, role: 'assistant', text: '本地新消息', ended: true, turnId: 'u2' })
+  apply({
+    event: 'history.synced',
+    history: {
+      messages: [{ messageId: 'm1', revision: 1, at: 1, role: 'assistant', text: '半', ended: false, turnId: 'u1' }],
+      active: [],
+      endedTurns: []
+    }
+  })
+  assert.equal(s.messages.find((m) => m.messageId === 'm1').text, '半条新增')
+  assert.ok(s.messages.some((m) => m.messageId === 'm2' && m.text === '本地新消息'), '旧历史不能误删本地新消息')
+  assert.equal(s.sync, undefined)
+})
+
+// ---------- P0-3 ----------
+test('#3 消息结束/整轮结束/任务完成分开判断，子任务不混入主回复', async () => {
+  const { hub, transport, manager } = setup()
+  await manager.setVisible('bob', true)
+  await wait(10)
+  hub.pushEvent('bob', 'message.user', { message_id: 'u1', display_text: '请处理', seq: 1 })
+  hub.pushEvent('bob', 'delta.message_start', { message_id: 'm1', reply_to_message_id: 'u1' }, { seq: 2 })
+  hub.pushEvent('bob', 'delta.text_append', { message_id: 'm1', text: '第一段', message_seq: 1 }, { seq: 3 })
+  hub.pushEvent('bob', 'delta.tool_start', { message_id: 'm1', reply_to_message_id: 'u1', tool_call_id: 'tool1', name: 'search' }, { seq: 4 })
+  hub.pushEvent('bob', 'delta.message_done', {
+    message_id: 'm1', reply_to_message_id: 'u1', status: 'completed',
+    transcript: { messages: [{ message_id: 'm1', content: '第一段' }] }
+  }, { seq: 5 })
+  await waitFor(() => manager.snapshot('bob').messages.find((m) => m.messageId === 'm1')?.ended === true)
+  assert.notEqual(manager.snapshot('bob').turns.u1, '本轮回复结束', '工具运行中第一条气泡结束不能结束整轮')
+  assert.equal(manager.snapshot('bob').turns.u1, '进行中')
+
+  hub.pushEvent('bob', 'approvals.snapshot', { pending_approvals: [{ approval_id: 'ap1' }], turn_id: 'u1' }, { seq: 6 })
+  await waitFor(() => manager.snapshot('bob').turns.u1 === '等待审批')
+  assert.notEqual(manager.snapshot('bob').turns.u1, '本轮回复结束')
+
+  hub.pushEvent('bob', 'delta.message_start', { message_id: 'sub1', role: 'subtask', reply_to_message_id: 'u1' }, { seq: 7 })
+  hub.pushEvent('bob', 'delta.text_append', { message_id: 'sub1', text: '子任务正文😀', message_seq: 2 }, { seq: 8 })
+  await waitFor(() => manager.snapshot('bob').subtasks.some((m) => m.messageId === 'sub1' && m.text === '子任务正文😀'))
+  const withSub = manager.snapshot('bob')
+  assert.ok(!withSub.messages.some((m) => m.text.includes('子任务正文')), '子任务正文不能混入主回复')
+  assert.equal(withSub.messages.find((m) => m.messageId === 'm1').text, '第一段')
+
+  hub.pushEvent('bob', 'approvals.snapshot', { pending_approvals: [] }, { seq: 9 })
+  hub.pushEvent('bob', 'delta.tool_done', { message_id: 'm1', reply_to_message_id: 'u1', tool_call_id: 'tool1' }, { seq: 10 })
+  hub.pushEvent('bob', 'delta.message_done', {
+    message_id: 'sub1', status: 'completed',
+    transcript: { messages: [{ message_id: 'sub1', content: '子任务正文😀' }] }
+  }, { seq: 11 })
+  await waitFor(() => manager.snapshot('bob').subtasks.find((m) => m.messageId === 'sub1')?.ended === true)
+  await waitFor(() => manager.snapshot('bob').active.length === 0)
+  assert.equal(manager.snapshot('bob').turns.u1, '等待后续', '缺少整轮结束证据时显示等待后续')
+
+  hub.pushEvent('bob', 'delta.message_start', { message_id: 'm2', reply_to_message_id: 'u1' }, { seq: 12 })
+  hub.pushEvent('bob', 'delta.text_append', { message_id: 'm2', text: '最终答复', message_seq: 3 }, { seq: 13 })
+  hub.pushEvent('bob', 'delta.message_done', {
+    message_id: 'm2', reply_to_message_id: 'u1', status: 'completed',
+    transcript: { messages: [{ message_id: 'm2', content: '最终答复' }] }
+  }, { seq: 14 })
+  await waitFor(() => manager.snapshot('bob').turns.u1 === '本轮回复结束')
+  const final = manager.snapshot('bob')
+  assert.equal(final.messages.find((m) => m.messageId === 'm1').text, '第一段')
+  assert.equal(final.messages.find((m) => m.messageId === 'm2').text, '最终答复')
+  assert.ok(!final.messages.some((m) => m.role === 'subtask'))
+
+  // 任务完成信号可结束整轮（仍需无在途气泡/工具/审批）
+  hub.pushEvent('bob', 'delta.message_start', { message_id: 'm4', reply_to_message_id: 'u3' }, { seq: 18 })
+  hub.pushEvent('bob', 'delta.text_append', { message_id: 'm4', text: '任务处理中', message_seq: 5 }, { seq: 19 })
+  hub.pushEvent('bob', 'task.status', { task_id: 'task1', status: 'running', reply_to_message_id: 'u3' }, { seq: 20 })
+  hub.pushEvent('bob', 'delta.message_done', {
+    message_id: 'm4', reply_to_message_id: 'u3', status: 'completed',
+    transcript: { messages: [{ message_id: 'm4', content: '任务处理中' }] }
+  }, { seq: 21 })
+  await waitFor(() => manager.snapshot('bob').messages.find((m) => m.messageId === 'm4')?.ended === true)
+  assert.notEqual(manager.snapshot('bob').turns.u3, '本轮回复结束')
+  hub.pushEvent('bob', 'task.status', { task_id: 'task1', status: 'completed', reply_to_message_id: 'u3' }, { seq: 22 })
+  await waitFor(() => manager.snapshot('bob').turns.u3 === '本轮回复结束')
+
+  // 中断状态：气泡结束但轮次不标「本轮回复结束」
+  hub.pushEvent('bob', 'delta.message_start', { message_id: 'm3', reply_to_message_id: 'u2' }, { seq: 15 })
+  hub.pushEvent('bob', 'delta.text_append', { message_id: 'm3', text: '半条', message_seq: 4 }, { seq: 16 })
+  hub.pushEvent('bob', 'delta.message_done', { message_id: 'm3', reply_to_message_id: 'u2', status: 'interrupted' }, { seq: 17 })
+  await waitFor(() => manager.snapshot('bob').messages.find((m) => m.messageId === 'm3')?.ended === true)
+  assert.notEqual(manager.snapshot('bob').turns.u2, '本轮回复结束')
+
+  manager.dispose()
+  transport.dispose()
+})
+
+// ---------- P0-4 ----------
+test('#4 登录身份/主会话核对：改登他人后旧列不能发送，旧数据不进入新身份', async () => {
+  const { hub, transport, manager } = setup()
+  hub.setIdentity('bob', { userId: 'owner-bob', conversationId: 'main' })
+  await manager.setVisible('bob', true)
+  await wait(10)
+  hub.pushEvent('bob', 'message.user', { message_id: 'old-bob', display_text: 'Bob 旧消息', seq: 1 })
+  await waitFor(() => manager.snapshot('bob').messages.some((m) => m.messageId === 'old-bob'))
+  assert.equal(manager.snapshot('bob').identity, 'owner-bob')
+
+  // Bob 分区改登 Allen
+  hub.setIdentity('bob', { userId: 'owner-allen', conversationId: 'main' })
+  const beforeSends = hub.streamRequests.length
+  const r = await manager.send('bob', '以 Allen 身份发送')
+  assert.equal(r.ok, false)
+  assert.match(r.error, /IDENTITY_MISMATCH/)
+  assert.equal(hub.streamRequests.length, beforeSends, '身份不符时不得向网关提交发送')
+  assert.equal(r.snapshot.sends.at(-1).phase, 'failed-before-submit')
+
+  // 重绑时身份变化：隔离旧会话数据，拒绝新身份沿用旧列
+  await manager.setVisible('bob', false)
+  const after = await manager.setVisible('bob', true)
+  assert.equal(after.available, false)
+  assert.match(after.reason, /身份|IDENTITY_MISMATCH/)
+  assert.equal(after.messages.length, 0, '旧会话数据不能进入新身份')
+  assert.equal(after.messages.some((m) => m.messageId === 'old-bob'), false)
+  await waitFor(() => hub.activeSubscriptions('bob') === 0)
+
+  // 无法核对身份：明确暂停，不冒充本地 accountId
+  hub.setIdentity('carol', { userId: '', conversationId: 'main' })
+  const carol = await manager.setVisible('carol', true)
+  assert.equal(carol.available, false)
+  assert.match(carol.reason, /身份|IDENTITY/)
+  assert.equal(hub.activeSubscriptions('carol'), 0)
+
+  // 主会话标识变化同样阻断
+  hub.setIdentity('dave', { userId: 'owner-dave', conversationId: 'main' })
+  await manager.setVisible('dave', true)
+  await wait(10)
+  hub.setIdentity('dave', { userId: 'owner-dave', conversationId: 'other' })
+  await manager.setVisible('dave', false)
+  const dave = await manager.setVisible('dave', true)
+  assert.equal(dave.available, false)
+  assert.match(dave.reason, /会话|CONVERSATION_CHANGED/)
+  manager.dispose()
+  transport.dispose()
+})
+
+// ---------- P0-5 ----------
+test('#5 同文消息只记候选：响应先到/订阅先到/响应丢失/ID 冲突不误认本机投递', async () => {
+  const { hub, transport, manager } = setup()
+  const SAME = '好的，继续'
+
+  // 场景 A：订阅先到（另一设备同文），随后响应返回本机 ID
+  await manager.setVisible('bob', true)
+  await wait(10)
+  let nodeBob = ''
+  let resolveBob
+  hub.setStreamHandler('bob', async (init) => {
+    nodeBob = init.body.node_id
+    return new Promise((r) => (resolveBob = r))
+  })
+  const sendA = manager.send('bob', SAME)
+  await waitFor(() => hub.streamRequests.some((r) => r.accountId === 'bob'))
+  hub.pushEvent('bob', 'message.user', { message_id: 'u-phone', display_text: SAME, node_id: 'phone-node' })
+  await waitFor(() => manager.snapshot('bob').messages.some((m) => m.messageId === 'u-phone'))
+  assert.equal(manager.snapshot('bob').sends.at(-1).phase, 'submitted', '同文但无明确关联不能确认本机投递')
+  resolveBob(httpJson({ message_id: 'u-local', session_id: 'sess-main' }))
+  const ra = await sendA
+  assert.equal(ra.ok, true)
+  assert.equal(manager.snapshot('bob').sends.at(-1).phase, 'verified')
+  assert.equal(manager.snapshot('bob').sends.at(-1).messageId, 'u-local')
+  hub.pushEvent('bob', 'message.user', { message_id: 'u-local', display_text: SAME, node_id: nodeBob })
+  await waitFor(() => manager.snapshot('bob').messages.some((m) => m.messageId === 'u-local'))
+  const snapA = manager.snapshot('bob')
+  assert.equal(snapA.messages.find((m) => m.messageId === 'u-local').sendId, snapA.sends.at(-1).sendId)
+  assert.equal(snapA.messages.find((m) => m.messageId === 'u-phone').sendId, undefined, '不能把另一设备消息标成本机投递')
+
+  // 场景 B：订阅先到（明确 node_id 匹配），响应丢失/500 仍保持已确认
+  await manager.setVisible('eve', true)
+  await wait(10)
+  let nodeEve = ''
+  let resolveEve
+  hub.setStreamHandler('eve', async (init) => {
+    nodeEve = init.body.node_id
+    return new Promise((r) => (resolveEve = r))
+  })
+  const sendB = manager.send('eve', SAME)
+  await waitFor(() => hub.streamRequests.some((r) => r.accountId === 'eve'))
+  hub.pushEvent('eve', 'message.user', { message_id: 'u-eve-local', display_text: SAME, node_id: nodeEve })
+  await waitFor(() => manager.snapshot('eve').sends.at(-1)?.phase === 'verified')
+  assert.equal(manager.snapshot('eve').sends.at(-1).messageId, 'u-eve-local')
+  resolveEve(httpJson({ error: 'response-lost' }, 500))
+  await sendB
+
+  // 场景 C：响应丢失 + 另一设备同文（无明确关联）→ 保持未知，历史同文也不能确认
+  await manager.setVisible('frank', true)
+  await wait(10)
+  let firstNode = ''
+  hub.setStreamHandler('frank', async (init) => {
+    if (!firstNode) firstNode = init.body.node_id
+    hub.pushEvent('frank', 'message.user', { message_id: 'u-frank-phone', display_text: SAME })
+    return httpJson({ error: 'lost' }, 500)
+  })
+  const rc = await manager.send('frank', SAME)
+  assert.equal(rc.ok, false)
+  assert.equal(manager.snapshot('frank').sends.at(-1).phase, 'unknown')
+  hub.setHistory('frank', [historyEvent('message.user', 'u-frank-phone', SAME, 1)])
+  await manager.verify('frank', manager.snapshot('frank').sends.at(-1).sendId)
+  assert.equal(manager.snapshot('frank').sends.at(-1).phase, 'unknown', '正文相同不足以核对为已投递')
+
+  // 场景 D：ID 冲突——候选来自另一设备同文，响应 ID 才是本机
+  await manager.setVisible('gina', true)
+  await wait(10)
+  let resolveGina
+  let ginaNode = ''
+  hub.setStreamHandler('gina', async (init) => {
+    ginaNode = init.body.node_id
+    return new Promise((r) => (resolveGina = r))
+  })
+  const sendD = manager.send('gina', SAME)
+  await waitFor(() => hub.streamRequests.some((r) => r.accountId === 'gina'))
+  hub.pushEvent('gina', 'message.user', { message_id: 'u-gina-phone', display_text: SAME })
+  await waitFor(() => manager.snapshot('gina').messages.some((m) => m.messageId === 'u-gina-phone'))
+  resolveGina(httpJson({ message_id: 'u-gina-local', session_id: 'sess-main' }))
+  await sendD
+  assert.equal(manager.snapshot('gina').sends.at(-1).messageId, 'u-gina-local')
+  hub.pushEvent('gina', 'message.user', { message_id: 'u-gina-local', display_text: SAME, node_id: ginaNode })
+  await waitFor(() => manager.snapshot('gina').messages.some((m) => m.messageId === 'u-gina-local'))
+  const snapD = manager.snapshot('gina')
+  assert.equal(snapD.messages.find((m) => m.messageId === 'u-gina-local').sendId, snapD.sends.at(-1).sendId)
+  assert.equal(snapD.messages.find((m) => m.messageId === 'u-gina-phone').sendId, undefined)
+
+  // 场景 E：切组/断线后重新打开仍可核对未知项（历史带回明确 node_id）
+  await manager.setVisible('hank', true)
+  await wait(10)
+  let hankNode = ''
+  hub.setStreamHandler('hank', async (init) => {
+    hankNode = init.body.node_id
+    return httpJson({ channel: 'main' })
+  })
+  const re = await manager.send('hank', '稍后核对')
+  assert.equal(re.ok, false)
+  const hankSend = manager.snapshot('hank').sends.at(-1)
+  assert.equal(hankSend.phase, 'unknown')
+  await manager.setVisible('hank', false)
+  await waitFor(() => hub.activeSubscriptions('hank') === 0)
+  hub.setHistory('hank', [
+    historyEvent('message.user', 'u-hank-found', '稍后核对', 1, {}, { node_id: hankNode })
+  ])
+  await manager.setVisible('hank', true)
+  await waitFor(() => manager.snapshot('hank').sends.at(-1)?.phase === 'verified')
+  assert.equal(manager.snapshot('hank').sends.at(-1).messageId, 'u-hank-found')
+  manager.dispose()
+  transport.dispose()
+})
+
+// ---------- P1-6 ----------
+test('#6 1000 次发送与反复翻页：缓存有上限并趋稳，已确认正文/基线释放，未知项仍可核对', async () => {
+  const hub = new MockGatewayHub()
+  const transport = new LightweightChatTransport({
+    identityProvider: (id) => hub.identity(id),
+    createGateway: (id) => hub.createClient(id),
+    reconnectDelayMs: 10,
+    reconnectMaxDelayMs: 10,
+    log: () => {}
+  })
+  // 1000 次均成功确认 + 订阅回显用户消息
+  const b1 = await transport.bind('acc1')
+  hub.setStreamHandler('acc1', async (init) => {
+    hub.msgSeq++
+    const id = `u${hub.msgSeq}`
+    hub.pushEvent('acc1', 'message.user', { message_id: id, display_text: init.body.items[0].text, seq: hub.msgSeq })
+    return httpJson({ message_id: id, session_id: 'sess-main' })
+  })
+  transport.subscribe(b1, () => {})
+  await wait(10)
+  for (let i = 0; i < 1000; i++) {
+    await transport.send(b1, {
+      accountId: 'acc1', conversationId: 'main', epoch: b1.epoch,
+      sendId: 's' + i, localId: 'local:s' + i, text: '消息文本' + i, phase: 'observed'
+    })
+  }
+  await wait(10)
+  const st1 = transport.debugStats()
+  assert.ok(st1.recs <= CACHE_LIMITS.recs, `recs=${st1.recs}`)
+  assert.ok(st1.seqByMessage <= CACHE_LIMITS.seqByMessage, `seq=${st1.seqByMessage}`)
+  assert.ok(st1.verified <= CACHE_LIMITS.verified, `verified=${st1.verified}`)
+  assert.equal(st1.pending, 0)
+  assert.equal(st1.pendingTextChars, 0, '已确认发送正文应释放')
+  assert.equal(st1.pendingBaseline, 0, '已确认发送基线应释放')
+
+  // 1000 次离线未知：只保留有界的最小未知记录，最近未知项仍可用明确关联核对
+  const b2 = await transport.bind('acc2')
+  transport.subscribe(b2, () => {})
+  await wait(10)
+  hub.setStreamHandler('acc2', async () => httpJson({ error: 'offline' }, 503))
+  for (let i = 0; i < 1000; i++) {
+    await transport
+      .send(b2, {
+        accountId: 'acc2', conversationId: 'main', epoch: b2.epoch,
+        sendId: 'u-s' + i, localId: 'local:u:' + i, text: '离线消息' + i, phase: 'observed'
+      })
+      .catch(() => {})
+  }
+  await wait(10)
+  const st2 = transport.debugStats()
+  assert.ok(st2.unresolved <= CACHE_LIMITS.unresolved, `unresolved=${st2.unresolved}`)
+  assert.ok(st2.pending <= CACHE_LIMITS.unresolved, `pending=${st2.pending}`)
+  assert.equal(st2.pendingTextChars, 0, '未知项不保留正文大对象')
+  assert.equal(st2.pendingBaseline, 0, '未知项不保留基线集合')
+  const nodeAcc2 = hub.streamRequests.find((r) => r.accountId === 'acc2')?.nodeId
+  hub.setHistory('acc2', [
+    historyEvent('message.user', 'u-late', '离线消息999', 1, {}, { node_id: nodeAcc2 })
+  ])
+  const found = await transport.verify(b2, 'u-s999')
+  assert.equal(found, 'u-late', '最近未知项仍可核对')
+  assert.equal(await transport.verify(b2, 'u-s0'), undefined, '超出上限的最旧未知项已淘汰')
+  transport.dispose()
+
+  // 反复向上翻页：older 缓存达到上限后停止，不再无限增长
+  const mock = new MockChatTransport()
+  const bm = await mock.bind('m1')
+  const rows = Array.from({ length: 1000 }, (_, i) => ({
+    messageId: 'm' + i, revision: 1, at: i, role: i % 2 ? 'assistant' : 'user', text: '消息 ' + i, ended: true
+  }))
+  mock.seed(bm, { messages: rows, active: [], endedTurns: [] })
+  const manager = new ChatManager({ channel: () => 'simulated', createTransport: () => mock, onSnapshot: () => {} })
+  await manager.setVisible('m1', true)
+  for (let i = 0; i < 25; i++) await manager.loadOlder('m1')
+  const snap = manager.snapshot('m1')
+  assert.ok(snap.older.length <= 300, `older=${snap.older.length}`)
+  assert.equal(snap.hasMoreHistory, false)
+  assert.equal(snap.messages.length, 30)
+  manager.dispose()
+})
+
+test('#6 会话层限制发送缓存、已确认项释放正文，未知项保留原文', () => {
+  const binding = { accountId: 'a', conversationId: 'main', epoch: 1 }
+  const s = new ChatSession(binding)
+  let seq = 0
+  const apply = (payload) => s.apply({ ...binding, seq: ++seq, ...payload })
+  const sendIds = []
+  for (let i = 0; i < 200; i++) {
+    const send = s.observe('正文'.repeat(30) + i)
+    sendIds.push(send.sendId)
+    apply({ event: 'send.submitted', sendId: send.sendId })
+  }
+  apply({ event: 'connection.changed', state: 'offline' }) // 在途发送全部转 unknown
+  const unknown = s.observe('待核对的未知正文')
+  apply({ event: 'send.submitted', sendId: unknown.sendId })
+  apply({ event: 'send.unknown', sendId: unknown.sendId })
+  apply({ event: 'connection.changed', state: 'online' })
+  const messages = Array.from({ length: 200 }, (_, i) => ({
+    messageId: 'm' + i, revision: 1, at: i, role: 'user', text: 'x', ended: true, sendId: sendIds[i]
+  }))
+  apply({ event: 'history.synced', history: { messages, active: [], endedTurns: [] } })
+  assert.ok(s.sends.length <= 121, `sends=${s.sends.length}`)
+  const confirmed = s.sends.filter((x) => x.phase === 'verified')
+  assert.ok(confirmed.every((x) => x.text === ''), '已确认发送正文应释放')
+  const unknownRow = s.sends.find((x) => x.phase === 'unknown')
+  assert.ok(unknownRow, '未确认发送仍保留')
+  assert.equal(unknownRow.text, '待核对的未知正文')
+})
+
+// ---------- P1-7 ----------
+test('#7 后台完成后回收连接；重连历史失败清理旧连接；反复切组/断线/关窗资源可回落', async () => {
+  const { hub, transport, manager } = setup()
+  // 后台任务完成后回收
+  await manager.setVisible('bob', true)
+  await wait(10)
+  hub.pushEvent('bob', 'delta.message_start', { message_id: 'm1', reply_to_message_id: 'u1' })
+  hub.pushEvent('bob', 'delta.text_append', { message_id: 'm1', text: '后台流式' })
+  hub.pushEvent('bob', 'delta.tool_start', { message_id: 'm1', reply_to_message_id: 'u1', tool_call_id: 't1', name: 'run' })
+  await waitFor(() => manager.snapshot('bob').active.length === 1)
+  const hidden = await manager.setVisible('bob', false)
+  assert.equal(hidden.available, true)
+  assert.equal(hub.activeSubscriptions('bob'), 1, '进行中任务保留接收状态')
+  hub.pushEvent('bob', 'delta.message_done', {
+    message_id: 'm1', reply_to_message_id: 'u1', status: 'completed',
+    transcript: { messages: [{ message_id: 'm1', content: '后台流式' }] }
+  })
+  await waitFor(() => manager.snapshot('bob').messages.find((m) => m.messageId === 'm1')?.ended === true)
+  assert.equal(hub.activeSubscriptions('bob'), 1, '工具仍在运行时不释放')
+  hub.pushEvent('bob', 'delta.tool_done', { message_id: 'm1', reply_to_message_id: 'u1', tool_call_id: 't1' })
+  await waitFor(() => hub.activeSubscriptions('bob') === 0)
+  await waitFor(() => hub.activeClients('bob') === 0)
+  assert.equal(transport.debugStats().clients, 0)
+  assert.equal(manager.snapshot('bob').messages.find((m) => m.messageId === 'm1').ended, true)
+
+  // 重连：连接成功但历史读取失败 -> 旧连接清理，重试后单账号只有一个订阅
+  await manager.setVisible('bob2', true)
+  await wait(10)
+  let failHistory = false
+  hub.setHistoryHandler('bob2', async () => {
+    if (failHistory) {
+      failHistory = false
+      return httpJson({ ok: false }, 500)
+    }
+    return httpJson({ ok: true, result: { channel: 'main', session_id: 'sess-main', transcript_revision: 1, chat_events: [] } })
+  })
+  failHistory = true
+  hub.disconnect('bob2')
+  await waitFor(() => manager.snapshot('bob2').connection === 'online' && hub.activeSubscriptions('bob2') === 1)
+  await wait(20)
+  assert.equal(hub.activeSubscriptions('bob2'), 1, '重试成功后只有一个有效订阅')
+  assert.equal(hub.activeClients('bob2'), 1)
+  hub.pushEvent('bob2', 'message.user', { message_id: 'b2-u', display_text: '恢复后消息', seq: 1 })
+  await waitFor(() => manager.snapshot('bob2').messages.some((m) => m.messageId === 'b2-u' && m.text === '恢复后消息'))
+
+  // 反复切组/断线 20 次 + 关窗 suspendAll：连接/订阅/缓存可回落
+  await manager.setVisible('cyc', true)
+  await wait(10)
+  for (let i = 0; i < 20; i++) {
+    await manager.setVisible('cyc', true)
+    if (i % 3 === 0) hub.disconnect('cyc')
+    await manager.setVisible('cyc', false)
+    await wait(i % 3 === 0 ? 20 : 2)
+    assert.ok(hub.activeSubscriptions('cyc') <= 1, `第 ${i} 轮订阅数异常`)
+  }
+  await manager.setVisible('cyc', true)
+  await waitFor(() => hub.activeSubscriptions('cyc') === 1)
+  manager.suspendAll() // 模拟 macOS 主窗口关闭后进程仍驻留
+  await wait(5)
+  assert.equal(hub.activeSubscriptions(), 0, '关窗后全部订阅释放')
+  assert.equal(hub.activeClients(), 0, '关窗后全部连接释放')
+  const ds = transport.debugStats()
+  assert.equal(ds.clients, 0)
+  assert.equal(ds.listeners, 0)
+  assert.equal(ds.timers, 0)
+  // 窗口重新打开后按需恢复，旧连接迟到事件不进入新会话
+  const resumed = await manager.setVisible('cyc', true)
+  await waitFor(() => manager.snapshot('cyc').connection === 'online')
+  assert.equal(hub.activeSubscriptions('cyc'), 1)
+  hub.pushEvent('cyc', 'message.user', { message_id: 'cyc-after', display_text: '重开消息', seq: 99 })
+  await waitFor(() => manager.snapshot('cyc').messages.some((m) => m.messageId === 'cyc-after'))
+  assert.equal(hub.activeSubscriptions('cyc'), 1, '恢复后仍只有一个订阅')
+  assert.ok(resumed.available)
+  manager.dispose()
+  transport.dispose()
+  await wait(10)
+  assert.equal(hub.activeSubscriptions(), 0)
+  assert.equal(hub.activeClients(), 0)
+})
