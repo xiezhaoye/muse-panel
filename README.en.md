@@ -85,7 +85,7 @@ npm run dev        # development mode
 npm run dist       # build and package the dmg (into dist/)
 ```
 
-Built with Electron, React and TypeScript (electron-vite). Tests: `node --test tests/*.test.mjs` (82 unit/mock-gateway tests) and Electron regressions `node_modules/.bin/electron tests/{login-window,chat,pages,p1,p2,p3,p3-unconnected}.cjs`.
+Built with Electron, React and TypeScript (electron-vite). Tests: `node --test tests/*.test.mjs` (94 unit/mock-gateway tests) and Electron regressions `node_modules/.bin/electron tests/{instance-lock,login-window,chat,pages,p1,p2,p3,p3-unconnected}.cjs`.
 
 ## License
 

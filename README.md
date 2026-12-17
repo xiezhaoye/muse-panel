@@ -63,6 +63,7 @@ Muse Panel 是一款 macOS 桌面应用。它把多个 [muse.ai](https://muse.ai
 - 网关基于逆向得到的站点私有协议，**无官方支持**，可能随站点升级失效；如云端会话要求恢复挑战（RV challenge），会明确提示暂不支持并停止自动重试。连接失败/网关断开与休眠唤醒失败会有中文提示，可点「加载」重试。
 - 复杂 presentation/widget 的专用交互协议（地图、购物、日程等）未完整复刻，无法解析时以卡片摘要 +「打开官方网页」降级显示。
 - 已实现并做过真实账号验收：旁聊新建/切换/管理、发送、流式回复、停止生成、`chat.mark_seen`、>8MB 附件 `/fs/write` 分块上传 + `file_ref`；未做真实物理断网与 2 小时长测。
+- 同一数据目录只允许运行一个实例；检测到新版或旧版占用同一目录时会聚焦已有窗口或提示退出，不会静默切换数据目录。
 - 已归档旁聊在站点 `sessions.list` 中不返回，应用仅在当前运行内保留已归档项以便恢复/删除，重启后不显示（站点行为）。
 - 不支持 >25MB 流式下载、缩略图路由、附件上传进度/断点续传、复杂原生多模态交互；未接入设备推送/自动设备注册；仅主聊天与站内旁聊。
 
@@ -108,7 +109,7 @@ npm run dev        # 开发模式
 npm run dist       # 构建并打包 dmg（输出到 dist/）
 ```
 
-技术栈：Electron + React + TypeScript（electron-vite）。测试：`node --test tests/*.test.mjs`（单元/模拟网关，82 项），Electron 回归 `node_modules/.bin/electron tests/{login-window,chat,pages,p1,p2,p3,p3-unconnected}.cjs`。
+技术栈：Electron + React + TypeScript（electron-vite）。测试：`node --test tests/*.test.mjs`（单元/模拟网关，94 项），Electron 回归 `node_modules/.bin/electron tests/{instance-lock,login-window,chat,pages,p1,p2,p3,p3-unconnected}.cjs`。
 
 ## 许可证
 
