@@ -173,8 +173,17 @@ export function App(): React.JSX.Element {
     let after: Usage | null = null
     let error: string | null = null
     // 页面在跑就借它读；真读不到（正在导航、页面卡住）主进程会报错，下面自动退回离屏窗口
-    const live = registry.isReady(id) && !cfgRef.current?.accounts[id]?.sleeping
-    if (automatic && (!live || protectedPage(registry.get(id)?.status ?? null))) return
+    const account = cfgRef.current?.accounts[id]
+    const live = registry.isReady(id) && !account?.sleeping
+    const chatMode = !!account && effectiveViewMode(account, cfgRef.current?.rules.lightChat) === 'chat'
+    if (automatic) {
+      if (live) {
+        if (protectedPage(registry.get(id)?.status ?? null)) return
+      } else if (!chatMode) {
+        // 网页模式的账号没加载时不自动唤醒；轻量聊天列没有网页，允许冷路径离屏读取额度
+        return
+      }
+    }
     if (live) {
       setUsageState((m) => ({ ...m, [id]: 'running' }))
       try {
@@ -232,8 +241,9 @@ export function App(): React.JSX.Element {
   const refreshStaleAccounts = useCallback(
     async (olderThanMs: number | null) => {
       const now = Date.now()
+      const lightChat = cfgRef.current?.rules.lightChat
       const ids = Object.values(cfgRef.current?.accounts ?? {})
-        .filter((a) => !a.sleeping && registry.isReady(a.id))
+        .filter((a) => !a.sleeping && (registry.isReady(a.id) || effectiveViewMode(a, lightChat) === 'chat'))
         .filter((a) => (olderThanMs == null ? true : !a.usage?.updatedAt || now - a.usage.updatedAt > olderThanMs))
         .map((a) => a.id)
       if (!ids.length) return
