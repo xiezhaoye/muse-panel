@@ -34,13 +34,19 @@ export type Target = { accountId: string; conversationId: string }
 export type Binding = Target & { epoch: number; /** 服务端核对到的稳定身份（可选，旧模拟通道可不填） */ userId?: string }
 export type Connection = 'connecting' | 'online' | 'offline' | 'login-required' | 'unknown'
 
+export type AttachmentOption = { label: string; description?: string }
+
 export type AttachmentInfo = {
-  kind: 'image' | 'file' | 'card' | 'unknown'
+  kind: 'image' | 'file' | 'card' | 'markdown' | 'unknown'
   title: string
   mime?: string
   sizeBytes?: number
   /** 仅记录来源主机名，不在渲染层直接加载远程资源 */
   host?: string
+  /** markdown 类内容（供卡片展示与复制） */
+  text?: string
+  /** 交互卡片中的可点击选项（轻量列点击后按选项文字发送） */
+  options?: AttachmentOption[]
 }
 
 export type Message = {

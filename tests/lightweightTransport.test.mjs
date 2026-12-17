@@ -766,3 +766,53 @@ test('P1 发送附件：/chat/stream items 携带 text/image/file，成功后清
   manager.dispose()
   transport.dispose()
 })
+
+test('P1 Markdown 卡片元数据与交互选项提取', async () => {
+  const { hub, transport, manager } = setup()
+  await manager.setVisible('bob', true)
+  await wait(10)
+  hub.pushEvent('bob', 'delta.message_start', { message_id: 'm-md', reply_to_message_id: 'u1' })
+  hub.pushEvent('bob', 'delta.text_append', { message_id: 'm-md', text: '文档和选项' }, { seq: 2 })
+  hub.pushEvent('bob', 'delta.presentation', {
+    message_id: 'm-md', kind: 'markdown',
+    data: { type: 'markdown', title: '说明.md', content: '# 标题\n正文内容' }
+  })
+  hub.pushEvent('bob', 'delta.presentation', {
+    message_id: 'm-md', kind: 'card',
+    data: { type: 'card', title: '请选择方案', options: [{ label: '方案 A', description: '较快' }, { label: '方案 B' }] }
+  })
+  await waitFor(() => (manager.snapshot('bob').messages.find((m) => m.messageId === 'm-md')?.attachments?.length ?? 0) === 2)
+  const atts = manager.snapshot('bob').messages.find((m) => m.messageId === 'm-md').attachments
+  assert.equal(atts[0].kind, 'markdown')
+  assert.equal(atts[0].title, '说明.md')
+  assert.equal(atts[0].text, '# 标题\n正文内容')
+  assert.equal(atts[1].kind, 'card')
+  assert.equal(atts[1].title, '请选择方案')
+  assert.deepEqual(atts[1].options, [{ label: '方案 A', description: '较快' }, { label: '方案 B' }])
+  manager.dispose()
+  transport.dispose()
+})
+
+test('P1 加载更早消息：before_seq 返回不含游标本身也不报 MISSING_CURSOR', async () => {
+  const { hub, transport, manager } = setup()
+  const ev = (i) => historyEvent(i % 2 ? 'message.assistant' : 'message.user', 'm' + i, '消息 ' + i, i)
+  hub.setHistoryHandler('bob', async (init) => {
+    const m = /before_seq=(\d+)/.exec(init.path ?? '')
+    const before = m ? Number(m[1]) : 1000
+    const start = Math.max(1, before - 30)
+    const events = []
+    for (let i = start; i < before; i++) events.push(ev(i))
+    return httpJson({ ok: true, result: { channel: 'main', session_id: 'sess-main', transcript_revision: 1, chat_events: events } })
+  })
+  await manager.setVisible('bob', true)
+  await waitFor(() => manager.snapshot('bob').messages.length === 30)
+  const firstId = manager.snapshot('bob').messages[0].messageId
+  await manager.loadOlder('bob')
+  const snap = manager.snapshot('bob')
+  assert.equal(snap.older.length, 30, '应加载更早一页而不是报错')
+  assert.equal(snap.older.at(-1).messageId, 'm969', '较早一页应紧邻当前窗口之前')
+  assert.equal(snap.messages[0].messageId, firstId)
+  assert.ok(!snap.error, '不应提示加载报错')
+  manager.dispose()
+  transport.dispose()
+})

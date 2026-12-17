@@ -140,6 +140,7 @@ app.whenReady().then(async () => {
   const quoted = await run(`document.querySelector('${col} .chat-input').value`)
   assert.ok(quoted.startsWith('> 引用：'), '引用应插入输入框提示')
   assert.ok(quoted.includes('模拟演练'), '引用内容包含被引用消息')
+  assert.ok(quoted.includes('真实消息会通过轻量通道直接发送。'), '引用应包含整条消息（不能截断）')
   assert.equal(await run(`document.activeElement === document.querySelector('${col} .chat-input')`), true, '引用后输入框应聚焦')
   await setText('')
 
@@ -161,6 +162,15 @@ app.whenReady().then(async () => {
   const textAfterStop = await run(`document.querySelector('${col}').innerText`)
   assert.ok(textAfterStop.includes('P1 流式与停止生成'), '用户消息应显示在气泡中')
   assert.equal(await run(`!!document.querySelector('${col} .chat-round-btn.chat-send')`), true)
+
+  // Markdown 围栏代码块以卡片展示并提供复制按钮
+  await setText('```js\nconst md = 123\n```')
+  await run(`document.querySelector('${col} .chat-send').click()`)
+  assert.ok(await waitFor(async () => await run(`!!document.querySelector('${col} .chat-md-card .chat-copy-btn')`), 3000), 'Markdown/代码块应显示为卡片')
+  await run(`document.querySelector('${col} .chat-md-card .chat-copy-btn').click()`)
+  await wait(150)
+  assert.equal(await clipboard.readText(), 'const md = 123', 'Markdown 卡片复制按钮应复制内容')
+  await wait(1200)
 
   // 3) 草稿本地持久化：重载渲染层后草稿仍在
   await setText('草稿持久化测试-不应丢失')

@@ -15,7 +15,8 @@ interface Props {
 const ATTACH_LABEL: Record<AttachmentInfo['kind'], string> = {
   image: '图片',
   file: '文件',
-  card: '卡片',
+  card: '交互内容',
+  markdown: 'Markdown',
   unknown: '附件'
 }
 
@@ -53,6 +54,46 @@ function InlineText({ text }: { text: string }): React.JSX.Element {
   )
 }
 
+function CopyButton({ text, label = '复制' }: { text: string; label?: string }): React.JSX.Element {
+  const [copied, setCopied] = useState(false)
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  useEffect(
+    () => () => {
+      if (timer.current) clearTimeout(timer.current)
+    },
+    []
+  )
+  return (
+    <button
+      className={`chat-copy-btn ${copied ? 'done' : ''}`}
+      onClick={(e) => {
+        e.stopPropagation()
+        void window.panel.copyText(text).then(() => {
+          setCopied(true)
+          if (timer.current) clearTimeout(timer.current)
+          timer.current = setTimeout(() => setCopied(false), 1500)
+        })
+      }}
+    >
+      {copied ? '已复制' : label}
+    </button>
+  )
+}
+
+function MarkdownCard({ title, text }: { title: string; text: string }): React.JSX.Element {
+  return (
+    <div className="chat-md-card">
+      <div className="chat-md-head">
+        <span className="chat-md-lang">{title}</span>
+        <CopyButton text={text} />
+      </div>
+      <pre className="chat-code">
+        <code>{text.length > 4000 ? text.slice(0, 4000) + '\n…' : text}</code>
+      </pre>
+    </div>
+  )
+}
+
 function MessageBody({ text }: { text: string }): React.JSX.Element {
   const segments = text.split('```')
   if (segments.length === 1) {
@@ -66,12 +107,12 @@ function MessageBody({ text }: { text: string }): React.JSX.Element {
     <div className="chat-text">
       {segments.map((seg, i) => {
         if (i % 2 === 1) {
-          const body = seg.replace(/^[a-zA-Z0-9_+-]*\n/, '')
-          return (
-            <pre key={i} className="chat-code">
-              <code>{body}</code>
-            </pre>
-          )
+          const nl = seg.indexOf('\n')
+          const first = nl >= 0 ? seg.slice(0, nl).trim() : ''
+          const isLang = nl >= 0 && /^[a-zA-Z0-9_+.#-]{0,24}$/.test(first)
+          const lang = isLang ? first : ''
+          const body = isLang ? seg.slice(nl + 1) : seg
+          return <MarkdownCard key={i} title={lang || 'Markdown / 代码'} text={body.replace(/\n$/, '')} />
         }
         return seg ? <InlineText key={i} text={seg} /> : null
       })}
@@ -131,35 +172,63 @@ const IconCheck = (): React.JSX.Element => (
 
 function AttachmentCards({
   items,
-  hasAttachment
+  hasAttachment,
+  onOptionPick,
+  sendLocked
 }: {
   items?: AttachmentInfo[]
   hasAttachment?: boolean
+  onOptionPick?: (label: string) => void
+  sendLocked?: boolean
 }): React.JSX.Element | null {
   if (items?.length) {
     return (
       <div className="chat-attachments">
-        {items.map((a, i) => (
-          <div key={`${a.kind}-${a.title}-${i}`} className={`chat-attach-card ${a.kind}`}>
-            <span className="chat-attach-icon">
-              {a.kind === 'image' ? <IconImage /> : a.kind === 'file' ? <IconFile /> : <IconCard />}
-            </span>
-            <span className="chat-attach-meta">
-              <span className="chat-attach-title">{a.title}</span>
-              <span className="chat-attach-sub">
-                {ATTACH_LABEL[a.kind]}
-                {a.mime ? ` · ${a.mime}` : ''}
-                {a.sizeBytes ? ` · ${formatSize(a.sizeBytes)}` : ''}
-                {a.host ? ` · ${a.host}` : ''}
+        {items.map((a, i) => {
+          if (a.kind === 'markdown' && a.text) {
+            return <MarkdownCard key={`${a.kind}-${a.title}-${i}`} title={a.title} text={a.text} />
+          }
+          return (
+            <div key={`${a.kind}-${a.title}-${i}`} className={`chat-attach-card ${a.kind}`}>
+              <span className="chat-attach-icon">
+                {a.kind === 'image' ? <IconImage /> : a.kind === 'file' || a.kind === 'markdown' ? <IconFile /> : <IconCard />}
               </span>
-            </span>
-          </div>
-        ))}
+              <span className="chat-attach-meta">
+                <span className="chat-attach-title">{a.title}</span>
+                <span className="chat-attach-sub">
+                  {ATTACH_LABEL[a.kind]}
+                  {a.mime ? ` · ${a.mime}` : ''}
+                  {a.sizeBytes ? ` · ${formatSize(a.sizeBytes)}` : ''}
+                  {a.host ? ` · ${a.host}` : ''}
+                </span>
+              </span>
+              {a.options?.length ? (
+                <div className="chat-options">
+                  {a.options.map((opt, j) => (
+                    <button
+                      key={`${opt.label}-${j}`}
+                      className="chat-option-btn"
+                      disabled={sendLocked}
+                      title={opt.description || opt.label}
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        onOptionPick?.(opt.label)
+                      }}
+                    >
+                      <span>{opt.label}</span>
+                      {opt.description && <small>{opt.description}</small>}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+          )
+        })}
       </div>
     )
   }
   if (!hasAttachment) return null
-  return <div className="chat-attach">含附件或卡片（轻量列仅提示）</div>
+  return <div className="chat-attach">含附件或内容（轻量列仅提示）</div>
 }
 
 export function ChatColumn({ account, visible, onSeen }: Props): React.JSX.Element {
@@ -172,6 +241,7 @@ export function ChatColumn({ account, visible, onSeen }: Props): React.JSX.Eleme
   const [unread, setUnread] = useState(0)
   const [sentFlash, setSentFlash] = useState<string | null>(null)
   const [loginPhase, setLoginPhase] = useState<'idle' | 'detecting' | 'opening'>('idle')
+  const [reconnecting, setReconnecting] = useState(false)
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; text: string } | null>(null)
   const [toast, setToast] = useState<string | null>(null)
   const listRef = useRef<HTMLDivElement>(null)
@@ -369,10 +439,9 @@ export function ChatColumn({ account, visible, onSeen }: Props): React.JSX.Eleme
   const quoteMessage = (text: string): void => {
     setCtxMenu(null)
     const lines = text
-      .trim()
-      .split(/\r?\n/)
-      .slice(0, 4)
-      .map((line) => `> ${line.length > 160 ? line.slice(0, 160) + '…' : line}`)
+      .replace(/\r\n/g, '\n')
+      .split('\n')
+      .map((line) => `> ${line}`)
       .join('\n')
     const next = `> 引用：\n${lines}\n\n${draft}`
     updateDraft(next)
@@ -482,6 +551,34 @@ export function ChatColumn({ account, visible, onSeen }: Props): React.JSX.Eleme
       setActionError(String(e))
     } finally {
       setSending(false)
+    }
+  }
+
+  const sendOption = async (label: string): Promise<void> => {
+    if (sending || !label.trim()) return
+    setActionError(null)
+    setSending(true)
+    try {
+      const r = await window.panel.chat.send(account.id, label)
+      setSnap(r.snapshot)
+      if (!r.ok) setActionError(r.error ?? '发送选项失败')
+    } catch (e) {
+      setActionError(String(e))
+    } finally {
+      setSending(false)
+    }
+  }
+
+  const retryConnect = async (): Promise<void> => {
+    if (reconnecting) return
+    setActionError(null)
+    setReconnecting(true)
+    try {
+      setSnap(await window.panel.chat.sync(account.id))
+    } catch (e) {
+      setActionError(String(e))
+    } finally {
+      setReconnecting(false)
     }
   }
 
@@ -601,13 +698,13 @@ export function ChatColumn({ account, visible, onSeen }: Props): React.JSX.Eleme
           </div>
         )
       ) : !snap.available ? (
-        <div className="chat-placeholder">
-          <p>{snap.reason ?? '轻量聊天不可用'}</p>
-          <div className="chat-placeholder-actions">
-            <button className="set-btn" onClick={() => void syncNow()}>
-              重试
-            </button>
-          </div>
+        <div className="chat-placeholder chat-offline">
+          <div className="chat-offline-title">尚未连接</div>
+          {snap.reason && <div className="chat-offline-reason">{snap.reason}</div>}
+          <button className="chat-loading-btn" disabled={reconnecting} onClick={() => void retryConnect()}>
+            {reconnecting ? <span className="chat-spinner" /> : <span className="chat-loading-dot" />}
+            <span>{reconnecting ? '正在连接…' : '加载'}</span>
+          </button>
         </div>
       ) : (
         <>
@@ -626,7 +723,7 @@ export function ChatColumn({ account, visible, onSeen }: Props): React.JSX.Eleme
               <div key={m.messageId} className={`chat-row ${m.role} older`}>
                 <div className={`chat-msg ${m.role}`} onContextMenu={(e) => openMsgMenu(e, m.text)}>
                   <MessageBody text={m.text} />
-                  <AttachmentCards items={m.attachments} hasAttachment={m.hasAttachment} />
+                  <AttachmentCards items={m.attachments} hasAttachment={m.hasAttachment} onOptionPick={(label) => void sendOption(label)} sendLocked={sending} />
                 </div>
               </div>
             ))}
@@ -658,7 +755,7 @@ export function ChatColumn({ account, visible, onSeen }: Props): React.JSX.Eleme
                           )}
                         </>
                       )}
-                      <AttachmentCards items={m.attachments} hasAttachment={m.hasAttachment} />
+                      <AttachmentCards items={m.attachments} hasAttachment={m.hasAttachment} onOptionPick={(label) => void sendOption(label)} sendLocked={sending} />
                       {m.role === 'user' && sentFlash === m.messageId && (
                         <div className="chat-sent-state">
                           <IconCheck /> 已发送
@@ -674,7 +771,7 @@ export function ChatColumn({ account, visible, onSeen }: Props): React.JSX.Eleme
                 <div className="chat-row user">
                   <div className="chat-msg user local" onContextMenu={(e) => openMsgMenu(e, s.text)}>
                     <MessageBody text={s.text} />
-                    <AttachmentCards items={s.attachments} hasAttachment={!!s.attachments?.length} />
+                    <AttachmentCards items={s.attachments} hasAttachment={!!s.attachments?.length} onOptionPick={(label) => void sendOption(label)} sendLocked={sending} />
                     <div className={`chat-send-state ${s.phase}`}>
                       {(s.phase === 'observed' || s.phase === 'submitted') && '发送中…'}
                       {s.phase === 'failed-before-submit' && '未发送（点击前失败）'}

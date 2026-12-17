@@ -317,6 +317,22 @@ body.dnd-active .webview-holder { pointer-events: none; } /* 拖拽时 webview �
 .chat-col.has-approval { box-shadow: inset 0 3px 0 var(--warn); }
 .chat-banner { flex: none; padding: 4px 12px; font-size: 11px; color: var(--warn); background: rgba(212,121,28,.1); border-bottom: 1px solid var(--line); }
 .chat-placeholder { padding: 24px; color: var(--muted); display: flex; flex-direction: column; gap: 12px; line-height: 1.6; }
+.chat-offline { min-height: 220px; align-items: center; justify-content: center; text-align: center; gap: 10px; }
+.chat-offline-title { font-size: 15px; font-weight: 700; color: var(--text); letter-spacing: .2px; }
+.chat-offline-reason { max-width: 320px; font-size: 11.5px; color: var(--muted); line-height: 1.55; }
+.chat-loading-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-width: 112px;
+  margin-top: 4px; padding: 8px 20px; border: 0; border-radius: 999px; font-size: 13px; font-weight: 600;
+  color: #fff; background: linear-gradient(135deg, #4b7df0, #2f6fde); box-shadow: 0 4px 14px rgba(47,111,222,.28);
+}
+.chat-loading-btn:hover:not(:disabled) { filter: brightness(1.05); }
+.chat-loading-btn:disabled { opacity: .7; cursor: default; }
+.chat-spinner {
+  width: 12px; height: 12px; border-radius: 50%; border: 2px solid rgba(255,255,255,.35);
+  border-top-color: #fff; animation: chat-rotate .7s linear infinite;
+}
+.chat-loading-dot { width: 7px; height: 7px; border-radius: 50%; background: #fff; opacity: .9; }
+@keyframes chat-rotate { to { transform: rotate(360deg); } }
 .chat-detect { min-height: 180px; align-items: center; justify-content: center; }
 .chat-placeholder-actions { display: flex; gap: 8px; }
 .chat-status { flex: none; display: flex; align-items: center; gap: 8px; padding: 6px 14px; font-size: 11.5px; color: var(--muted); border-bottom: 1px solid rgba(127,127,127,.14); background: transparent; }
@@ -362,6 +378,33 @@ body.dnd-active .webview-holder { pointer-events: none; } /* 拖拽时 webview �
 .chat-msg.older { opacity: .9; }
 .chat-text { white-space: pre-wrap; word-break: break-word; }
 .chat-text strong { font-weight: 650; }
+.chat-md-card {
+  margin: 8px 0 2px; border: 1px solid rgba(127,127,127,.2); border-radius: 11px; overflow: hidden;
+  background: rgba(255,255,255,.5);
+}
+@media (prefers-color-scheme: dark) { .chat-md-card { background: rgba(255,255,255,.04); } }
+.chat-md-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 5px 8px 5px 11px; background: rgba(127,127,127,.09); border-bottom: 1px solid rgba(127,127,127,.14);
+}
+.chat-md-lang { font-size: 11px; color: var(--muted); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-copy-btn {
+  flex: none; border: 0; background: rgba(127,127,127,.13); color: var(--muted); border-radius: 6px;
+  padding: 2px 8px; font-size: 11px;
+}
+.chat-copy-btn:hover { background: rgba(127,127,127,.24); color: var(--text); }
+.chat-copy-btn.done { color: var(--ok); background: rgba(47,158,91,.14); }
+.chat-md-card .chat-code { margin: 0; border-radius: 0; max-height: 340px; overflow: auto; }
+.chat-options { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px; width: 100%; }
+.chat-attach-card { flex-wrap: wrap; }
+.chat-option-btn {
+  display: inline-flex; flex-direction: column; align-items: flex-start; gap: 1px; text-align: left;
+  border: 1px solid rgba(47,111,222,.35); background: rgba(47,111,222,.08); color: var(--text);
+  border-radius: 9px; padding: 5px 10px; font-size: 12px; line-height: 1.35;
+}
+.chat-option-btn:hover:not(:disabled) { background: rgba(47,111,222,.18); border-color: var(--accent); }
+.chat-option-btn:disabled { opacity: .55; }
+.chat-option-btn small { font-size: 10.5px; color: var(--muted); }
 .chat-inline-code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; background: var(--chat-code-bg); padding: 1px 4px; border-radius: 4px; }
 .chat-code { margin: 8px 0 2px; padding: 10px 12px; border-radius: 10px; background: var(--chat-code-bg); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; line-height: 1.55; overflow-x: auto; white-space: pre; }
 .chat-caret { display: inline-block; width: 6px; height: 13px; margin-left: 3px; vertical-align: -2px; border-radius: 1px; background: currentColor; opacity: .45; animation: chat-blink 1s steps(2) infinite; }

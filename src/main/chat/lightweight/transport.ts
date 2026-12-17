@@ -39,6 +39,37 @@ function parseJson(text: string): Record<string, unknown> | null {
   }
 }
 
+function parseAttachmentOptions(o: Record<string, unknown>): AttachmentInfo['options'] {
+  const keys = ['options', 'choices', 'buttons', 'actions', 'suggestions', 'items']
+  for (const key of keys) {
+    const arr = o[key]
+    if (!Array.isArray(arr)) continue
+    const out: Array<{ label: string; description?: string }> = []
+    const seen = new Set<string>()
+    for (const raw of arr) {
+      if (typeof raw === 'string') {
+        const label = raw.trim().slice(0, 120)
+        if (label && !seen.has(label)) { seen.add(label); out.push({ label }) }
+      } else {
+        const item = obj(raw)
+        if (!item) continue
+        const label = (str(item.label) ?? str(item.title) ?? str(item.text) ?? str(item.name) ?? str(item.button_label) ?? str(item.value) ?? str(item.caption))?.slice(0, 160)
+        if (!label || seen.has(label)) continue
+        seen.add(label)
+        const description = (str(item.description) ?? str(item.subtitle) ?? str(item.summary))?.slice(0, 240)
+        out.push({ label, ...(description ? { description } : {}) })
+      }
+      if (out.length >= 8) break
+    }
+    if (out.length) return out
+  }
+  return undefined
+}
+
+function rawField(v: unknown): string | undefined {
+  return typeof v === 'string' && v.trim() ? v.replace(/\r\n/g, '\n') : undefined
+}
+
 function normalizeAttachment(raw: unknown, fallbackType?: string): AttachmentInfo | null {
   const o = obj(raw)
   if (!o) return null
@@ -48,16 +79,23 @@ function normalizeAttachment(raw: unknown, fallbackType?: string): AttachmentInf
   const t = (rawType ?? '').toLowerCase()
   const m = (mime ?? '').toLowerCase()
   let kind: AttachmentInfo['kind'] = 'card'
-  if (m.startsWith('image/') || t.includes('image') || t === 'photo' || t === 'picture') kind = 'image'
+  if (t.includes('markdown') || m === 'text/markdown' || m === 'text/x-markdown') kind = 'markdown'
+  else if (m.startsWith('image/') || t.includes('image') || t === 'photo' || t === 'picture') kind = 'image'
   else if (
     m.startsWith('audio/') || m.startsWith('video/') || m === 'application/pdf' ||
     t.includes('file') || t.includes('pdf') || t.includes('document') || t.includes('audio') || t.includes('video') || t.includes('archive')
   ) kind = 'file'
   else if (t.includes('card') || t.includes('presentation') || t.includes('widget') || t.includes('artifact') || t.includes('link')) kind = 'card'
   else if (!rawType && !mime && !str(o.title) && !str(o.name)) return null
+  const options = parseAttachmentOptions(o)
+  const mdText =
+    kind === 'markdown'
+      ? rawField(o.text) ?? rawField(o.markdown) ?? rawField(o.content) ?? rawField(o.body) ?? rawField(o.data)
+      : undefined
   const title =
     str(o.title) ?? str(o.name) ?? str(o.filename) ?? str(o.file_name) ?? str(o.label) ?? str(o.alt) ??
-    str(o.caption) ?? str(o.description) ?? (kind === 'image' ? '图片' : kind === 'file' ? '文件' : '卡片')
+    str(o.caption) ?? str(o.description) ??
+    (kind === 'image' ? '图片' : kind === 'markdown' ? 'Markdown' : kind === 'file' ? '文件' : options?.length ? '请选择' : '互动卡片')
   const url = str(o.url) ?? str(o.preview_url) ?? str(o.previewUrl) ?? str(o.thumbnail_url) ?? str(o.thumbnailUrl) ?? str(o.download_url)
   let host: string | undefined
   if (url) {
@@ -66,7 +104,15 @@ function normalizeAttachment(raw: unknown, fallbackType?: string): AttachmentInf
     } catch {}
   }
   const sizeBytes = num(o.size_bytes) ?? num(o.sizeBytes) ?? num(o.size)
-  return { kind, title, ...(mime ? { mime } : {}), ...(sizeBytes != null ? { sizeBytes } : {}), ...(host ? { host } : {}) }
+  return {
+    kind,
+    title,
+    ...(mime ? { mime } : {}),
+    ...(sizeBytes != null ? { sizeBytes } : {}),
+    ...(host ? { host } : {}),
+    ...(mdText ? { text: mdText } : {}),
+    ...(options?.length ? { options } : {})
+  }
 }
 
 function attachmentsFrom(records: Array<Record<string, unknown> | undefined>, fallbackType?: string): AttachmentInfo[] {
@@ -1448,14 +1494,8 @@ export class LightweightChatTransport implements ChatTransport {
       return out
     })
     this.trimRecs(st)
-    let window = messages
-    if (before) {
-      const end = messages.findIndex((m) => m.messageId === before)
-      if (end < 0) throw new Error('MISSING_CURSOR')
-      window = messages.slice(Math.max(0, end - 30), end)
-    } else {
-      window = messages.slice(-30)
-    }
+    // before 游标由服务端按 before_seq 返回更早一页，响应中通常不包含游标本身，不能要求命中锚点
+    const window = before ? messages : messages.slice(-30)
     const active: Work[] = [
       ...[...st.approvals.entries()].map(([id, turnId]) => ({ turnId, workId: id, kind: 'approval' as const })),
       ...[...st.activeTools.entries()].map(([workId, t]) => ({ turnId: t.turnId, workId, kind: t.kind }))
