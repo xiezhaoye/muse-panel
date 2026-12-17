@@ -20,6 +20,7 @@ Muse 网页聊天的数据面是私有的 Noise 网关。本机主进程现在�
    - `split()` 得到发送/接收 CipherState。
 3. **帧与 HTTP-over-Noise**：WebSocket 二进制帧 → Noise 解密 → protobuf `NoiseTransportFrame{chunk_id,chunk_index,total_chunks,payload}`（单块上限 65489；兼容多块重组）→ `ServiceResponse{payload:ServiceFrame}` → `ServiceFrame{stream_id, response | body_chunk | reset}` → `ApplicationResponse{status,headers,body,end_body}`。请求方向对称：`ApplicationRequest{verb,path,headers,body,end_body}` → `ServiceFrame{stream_id, request}` → `ServiceRequest{service=daemon, payload}` → 分块加密发送。多路复用按 `stream_id`；`reset` 用于取消订阅。
 4. **用到的路由**（从站点方法表核对）：
+   - `POST /api/auth/check`（站点会话校验接口，携带账号分区 Cookie）→ 校验响应含 `viewer_id`（稳定账号身份）与 `session_binding_id`；轻量通道用它核对真实登录身份，拿不到身份时明确报 `IDENTITY_UNKNOWN`/`LOGIN_REQUIRED`，不再用本地 accountId 冒充。
    - `GET /chat/history?limit=30&transcript_mode=messages`（翻页 `before_seq`）→ `{ok:true,result:{channel,chat_events,has_more,transcript_revision}}`；`chat_events` 是事件流：`message.user` / `message.assistant`（含 `display_text`、`display_text_ready`、`seq`、`occurred_at_ms`）、`delta.presentation` 等。
    - `POST /chat/subscribe`（`{}`）→ HTTP 200 长流，NDJSON 记录：`{type:'res',payload:{agent_id,conn_id,session_id,subscribed:true,…}}` 以及 `{type:'event',event,payload,seq,ts_ms}`。
    - `POST /chat/stream`（`{items:[{type:'text',text}],node_id,capabilities:[]}`）→ `{channel, message_id, reply_to_message_id, session_id}`（`message_id` 即被接受的用户消息 ID，用于投递核对）。
@@ -31,7 +32,7 @@ Muse 网页聊天的数据面是私有的 Noise 网关。本机主进程现在�
 - `src/main/chat/lightweight/proto.ts`：最小 protobuf/帧编解码（无新依赖）
 - `src/main/chat/lightweight/noise.ts`：Noise XX + CipherState + RV challenge 信封识别
 - `src/main/chat/lightweight/gateway.ts`：凭据/唤醒重试/WebSocket/握手/多路复用/订阅/NDJSON
-- `src/main/chat/lightweight/transport.ts`：实现 `ChatTransport`（历史、订阅事件映射到 `ChatEvent`、发送与投递核对、自动重连 + 历史核对、审批/工具工作状态）
+- `src/main/chat/lightweight/transport.ts`：实现 `ChatTransport`（历史、订阅事件映射到 `ChatEvent`、发送与投递核对、自动重连 + 历史核对、审批/工具/任务工作状态）；每条订阅流独立 UTF-8 解码器与行缓冲，各缓存有明确上限；测试可通过 `createGateway` / `identityProvider` 注入模拟网关与身份（不触真实网络）
 - 配置：`rules.lightChat.channel` 现为 `none | lightweight | simulated`，默认 `lightweight`；设置里「轻量通道」三段选择。账号列菜单的「轻量聊天」即走真实轻量通道（不再打开任何账号网页）。
 
 ## 真实账号验证（Bob / `amv943pa1`，用户授权范围内）
