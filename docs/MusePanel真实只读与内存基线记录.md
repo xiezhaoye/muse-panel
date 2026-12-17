@@ -108,3 +108,10 @@
 - 结论：B 相对 A Footprint 降低 **76.0%**（目标 ≥30%），B 稳定 340.6 MiB（目标 ≤1 GiB）；4 轻量 ≤500、8 轻量 ≤700 建议挑战目标均满足（D 含 1 个登录失效账号）；E 验证了最小化、恢复、断网重连和关闭功能回退可用，但恢复/重连后未完全回落到初始稳定值（约 444 vs 338 MiB），需要后续复测与占用分解。
 - 未完成：稳定 60 秒 + 连续 5 分钟采样（当前为 12 秒 + 15 秒）、30 分钟持续观察与 2 小时长测；真实消息收发/接收消息期间的 D 组“接收消息”场景因不发送真实消息未覆盖；`Admin` 登录失效，D 组实际 7 个在线账号；7 轻量 + 1 完整网页组合未单测。
 
+## 6. M4 迁移进展（2026-12-17）
+
+- 已把当前源码部署到 M4 `~/project/muse-panel-preview`（symlink M4 现有 `node_modules`），M4 上 `electron-vite build` 成功；`node --test tests/*.test.mjs` **51/51 通过**，`tests/chat.cjs` PASS。
+- 旧版基线 `17f0162` 已通过 `git archive` 同步到 M4 `~/project/muse-panel-old-17f0162` 并构建成功。
+- M4 只读验收脚本与 harness 已部署（`tests/real/lightweight-readonly.cjs`、`/tmp/lw-harness2.cjs`），真实内存 A–E 的 harness/控制脚本已部署到 M4（`/tmp/m4-real-mem-harness.cjs`、`/tmp/m4-real-mem-control.mjs`），M4 正式 `config.json` 已备份到 M4 `/tmp/muse-panel-prod-backup-20261217/config.json`（SHA-256 `e5584ab6…78a`）。
+- **阻塞**：M4 上 Panel 的 8 个正式账号 `persist:muse-*` 分区 `/api/auth/check` 全部返回 **401 LOGIN_REQUIRED**（登录态已过期），尚未进行 M4 真实只读 8/8 验收与 M4 真实内存 A–E。需用户在 M4 的 Muse Panel（预览版或现有 App）中重新登录 8 个账号；登录完成后先跑 M4 只读验收，再跑 M4 内存 A–E/长测。全程仍不发送真实消息。
+
