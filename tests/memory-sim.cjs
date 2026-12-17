@@ -12,6 +12,7 @@ const SCENARIO = process.env.SCENARIO || 'S4'
 const SETTLE_MS = Number(process.env.SETTLE_MS || 5000)
 const DURATION_MS = Number(process.env.DURATION_MS || 15000)
 const SAMPLE_MS = 1000
+const TAIL_MS = Number(process.env.TAIL_MS || 0)
 
 const path = mkdtempSync(join(tmpdir(), 'muse-mem-'))
 process.env.MUSE_PANEL_USER_DATA = path
@@ -177,7 +178,7 @@ function measure() {
   }
 }
 const sampler = setInterval(() => { try { samples.push(measure()) } catch {} }, SAMPLE_MS)
-setTimeout(() => { console.log('MEM HARD TIMEOUT'); app.exit(3) }, SETTLE_MS + DURATION_MS + 60000)
+setTimeout(() => { console.log('MEM HARD TIMEOUT'); app.exit(3) }, SETTLE_MS + DURATION_MS + TAIL_MS + 60000)
 
 require('../out/main/index.js')
 
@@ -217,6 +218,7 @@ app.whenReady().then(async () => {
     }
     await wait(200)
   }
+  if (TAIL_MS > 0) await wait(TAIL_MS)
   clearInterval(sampler)
   const views = webContents.getAllWebContents().filter((w) => w.getType() === 'webview').length
   const cols = await run("Array.from(document.querySelectorAll('.chat-col')).filter(e => e.offsetParent !== null).length")
@@ -236,6 +238,7 @@ app.whenReady().then(async () => {
     note: SCENARIO === 'S4MIX' ? '3 轻量模拟 + 1 最小 mock 网页（非真实 muse 页面）' : '模拟通道，无真实账号/网页',
     settleMs: SETTLE_MS,
     durationMs: DURATION_MS,
+    tailMs: TAIL_MS,
     samples: samples.length,
     startupPeakFootprintMiB: fpAll.length ? Math.max(...fpAll) : null,
     stableFootprintMedianMiB: median(fpStable),
