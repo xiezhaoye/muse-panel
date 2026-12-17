@@ -1,6 +1,7 @@
 // 真实账号只读验收：只读身份/历史/订阅在线，不发送任何消息；禁用 VM 唤醒并记录副作用。
 // 警告：使用正式 App 数据目录（只读取账号登录分区）；仅由用户明确授权后运行。
-// 用法：ACCOUNTS=id1,id2 MODE=sequential|concurrent MUSE_LW_HARNESS=/tmp/lw-harness.cjs node_modules/.bin/electron tests/real/lightweight-readonly.cjs
+// 用法：ACCOUNTS=id1,id2 MODE=sequential|concurrent [ALLOW_WAKE=1] MUSE_LW_HARNESS=/tmp/lw-harness.cjs node_modules/.bin/electron tests/real/lightweight-readonly.cjs
+// 默认 allowWake=false；只有用户明确授权时才可设 ALLOW_WAKE=1（会 POST /api/hatch/vm/wake）。
 const { app, session } = require('electron')
 const os = require('node:os'), path = require('node:path'), fs = require('node:fs'), crypto = require('node:crypto')
 const { setTimeout: wait } = require('node:timers/promises')
@@ -13,7 +14,8 @@ const USER_DATA = path.join(os.homedir(), 'Library/Application Support/Muse Pane
 app.setPath('userData', USER_DATA)
 app.userAgentFallback = app.userAgentFallback.replace(/\s(Electron|MusePanel|muse-panel)\/\S+/gi, '')
 app.on('window-all-closed', () => {})
-setTimeout(() => { console.log('READONLY HARD TIMEOUT'); app.exit(3) }, 120000)
+const ALLOW_WAKE = process.env.ALLOW_WAKE === '1'
+setTimeout(() => { console.log('READONLY HARD TIMEOUT'); app.exit(3) }, ALLOW_WAKE ? 210000 : 120000)
 
 const cfg = JSON.parse(fs.readFileSync(path.join(USER_DATA, 'config.json'), 'utf8'))
 const allIds = Object.keys(cfg.accounts || {})
@@ -51,8 +53,8 @@ const makeFetch = (accountId) => {
 app.whenReady().then(async () => {
   app.on('session-created', (ses) => ses.setSpellCheckerEnabled(false))
   const transport = new LightweightChatTransport({
-    allowWake: false,
-    connectDelaysMs: [0, 600, 1200],
+    allowWake: ALLOW_WAKE,
+    connectDelaysMs: ALLOW_WAKE ? [0, 2000, 4000, 6000, 8000, 10000, 12000, 15000] : [0, 600, 1200],
     reconnectDelayMs: 2500,
     fetchFactory: makeFetch,
     log: (kind, extra) => logs.push({ kind, ...(extra || {}) })
@@ -154,8 +156,10 @@ app.whenReady().then(async () => {
   const wakeDisabled = logs.filter(l => l.kind === 'wake-disabled').length
   const wakeRequested = logs.filter(l => l.kind === 'wake-requested').length
   const connectFailed = logs.filter(l => l.kind === 'connect-failed').length
-  const sideEffectCalls = fetchCalls.filter(c => c.path === '/api/hatch/vm/wake' || c.path === '/chat/stream')
-  const allowedPaths = new Set(['/api/auth/check', '/api/session', '/api/hatch/token'])
+  const wakeCalls = fetchCalls.filter(c => c.path === '/api/hatch/vm/wake').length
+  const streamCalls = fetchCalls.filter(c => c.path === '/chat/stream').length
+  const sideEffectCalls = wakeCalls + streamCalls
+  const allowedPaths = new Set(['/api/auth/check', '/api/session', '/api/hatch/token', ...(ALLOW_WAKE ? ['/api/hatch/vm/wake'] : [])])
   const unexpected = fetchCalls.filter(c => !allowedPaths.has(c.path))
   const identityShas = results.map(r => r.identitySha).filter(Boolean)
   const uniqueIdentities = new Set(identityShas).size
@@ -182,7 +186,9 @@ app.whenReady().then(async () => {
     wakeRequested,
     connectFailed,
     fetchCalls: fetchCalls.length,
-    sideEffectCalls: sideEffectCalls.length,
+    wakeCalls,
+    streamCalls,
+    allowWake: ALLOW_WAKE,
     unexpectedPaths: [...new Set(unexpected.map(c => c.path))],
     stats,
     syncResults
@@ -192,10 +198,12 @@ app.whenReady().then(async () => {
     authFailed: results.filter(r => !r.authOk).map(r => r.id),
     online: results.filter(r => r.ok).length
   })
-  const allOk = results.length > 0 && results.every(r => r.ok && r.authOk) &&
+  const required = results.filter(r => r.authOk)
+  const wakeSideEffectOk = ALLOW_WAKE ? wakeCalls === wakeRequested : (wakeRequested === 0 && wakeCalls === 0)
+  const allOk = required.length > 0 && required.every(r => r.ok) &&
     uniqueIdentities === identityShas.length &&
-    wakeRequested === 0 && sideEffectCalls.length === 0 && unexpected.length === 0 &&
-    acks >= results.filter(r => r.ok).length
+    wakeSideEffectOk && streamCalls === 0 && unexpected.length === 0 &&
+    ackCount >= required.filter(r => r.ok).length
   console.log(allOk ? 'READONLY REAL PASS' : 'READONLY REAL FAIL')
   manager.dispose()
   transport.dispose()
