@@ -116,7 +116,11 @@ app.whenReady().then(async () => {
   // 2) 发送后进入流式，出现停止按钮；点击停止后结束气泡且不追加后续片段
   await setText('P1 流式与停止生成')
   await run(`document.querySelector('${col} .chat-send').click()`)
+  assert.ok(await waitFor(async () => await run(`!!document.querySelector('${col} .chat-sent-state')`), 2500), '发送成功后应短时显示「已发送」')
+  assert.ok((await run(`document.querySelector('${col} .chat-sent-state').innerText`)).includes('已发送'))
   assert.ok(await waitFor(async () => await run(`!!document.querySelector('${col} .chat-stop')`), 3000), '生成中应显示停止按钮')
+  assert.ok(await waitFor(async () => await run(`document.querySelectorAll('${col} .typing-dots i').length >= 3`), 2500), 'AI 生成中应显示动态等待动效')
+  assert.equal((await run(`document.querySelector('${col}').innerText`)).includes('工具运行中'), false, '不应显示技术性「工具运行中」')
   await wait(250)
   await run(`document.querySelector('${col} .chat-stop').click()`)
   assert.ok(await waitFor(async () => await run(`!document.querySelector('${col} .chat-stop')`), 3000), '停止后应恢复发送按钮')

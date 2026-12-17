@@ -122,6 +122,20 @@ const IconCard = (): React.JSX.Element => (
   </svg>
 )
 
+function TypingDots({ small }: { small?: boolean }): React.JSX.Element {
+  return (
+    <span className={`typing-dots ${small ? 'small' : ''}`} aria-hidden="true">
+      <i /><i /><i />
+    </span>
+  )
+}
+
+const IconCheck = (): React.JSX.Element => (
+  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round">
+    <path d="m5 12.5 4.5 4.5L19 7.5" />
+  </svg>
+)
+
 function AttachmentCards({
   items,
   hasAttachment,
@@ -175,6 +189,7 @@ export function ChatColumn({ account, visible, lightChat, onOpenWeb, onSeen }: P
   const [actionError, setActionError] = useState<string | null>(null)
   const [follow, setFollow] = useState(true)
   const [unread, setUnread] = useState(0)
+  const [sentFlash, setSentFlash] = useState<string | null>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const fileRef = useRef<HTMLInputElement>(null)
@@ -182,6 +197,8 @@ export function ChatColumn({ account, visible, lightChat, onOpenWeb, onSeen }: P
   const prevCount = useRef(0)
   const prevOlder = useRef(0)
   const loadingOlder = useRef(false)
+  const prevPhases = useRef<Map<string, string>>(new Map())
+  const flashTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   // 订阅主进程推来的快照（只接收本账号）
   useEffect(() => {
@@ -253,6 +270,28 @@ export function ChatColumn({ account, visible, lightChat, onOpenWeb, onSeen }: P
     const last = snap.messages.at(-1)
     if (last) onSeen?.(last.messageId)
   }, [visible, snap, onSeen])
+
+  // 发送成功后短暂显示「已发送」；不展示技术性中间态
+  useEffect(() => {
+    const sends = snap?.sends ?? []
+    const prev = prevPhases.current
+    for (const send of sends) {
+      const old = prev.get(send.sendId)
+      if (send.phase === 'verified' && old && old !== 'verified' && send.messageId) {
+        setSentFlash(send.messageId)
+        if (flashTimer.current) clearTimeout(flashTimer.current)
+        flashTimer.current = setTimeout(() => setSentFlash(null), 2500)
+      }
+      prev.set(send.sendId, send.phase)
+    }
+  }, [snap?.sends])
+
+  useEffect(
+    () => () => {
+      if (flashTimer.current) clearTimeout(flashTimer.current)
+    },
+    []
+  )
 
   // 向上按需加载更早历史；加载后保持当前阅读位置
   const loadOlder = async (): Promise<void> => {
@@ -411,6 +450,12 @@ export function ChatColumn({ account, visible, lightChat, onOpenWeb, onSeen }: P
   const busy = sending || local.some((s) => s.phase === 'observed' || s.phase === 'submitted')
   const streaming =
     messages.some((m) => m.role === 'assistant' && !m.ended) || subtasks.some((s) => !s.ended)
+  const localSending = local.some((s) => s.phase === 'observed' || s.phase === 'submitted')
+  const hasOpenAssistant = messages.some((m) => m.role === 'assistant' && !m.ended)
+  const lastMain = messages.filter((m) => m.role !== 'subtask').at(-1)
+  const waitingForReply = !hasOpenAssistant && !localSending && lastMain?.role === 'user'
+  const hasActiveWork = (snap?.active?.length ?? 0) > 0
+  const typingLabel = hasActiveWork ? 'AI 正在处理任务…' : 'AI 正在思考…'
   const hasApproval =
     (snap?.active.some((w) => w.kind === 'approval') ?? false) ||
     Object.values(snap?.turns ?? {}).includes('等待审批')
@@ -480,10 +525,30 @@ export function ChatColumn({ account, visible, lightChat, onOpenWeb, onSeen }: P
                 <div key={m.messageId} className="chat-msg-group">
                   {showTime && <div className="chat-time">{formatTime(m.at)}</div>}
                   <div className={`chat-row ${m.role}`}>
-                    <div className={`chat-msg ${m.role}`}>
-                      <MessageBody text={m.text} />
-                      {m.role === 'assistant' && !m.ended && <span className="chat-caret" />}
+                    <div className={`chat-msg ${m.role}${m.role === 'assistant' && !m.ended && !m.text ? ' typing' : ''}`}>
+                      {m.role === 'assistant' && !m.ended && !m.text ? (
+                        <div className="chat-typing">
+                          <TypingDots />
+                          <span>{typingLabel}</span>
+                        </div>
+                      ) : (
+                        <>
+                          <MessageBody text={m.text} />
+                          {m.role === 'assistant' && !m.ended && <span className="chat-caret" />}
+                          {m.role === 'assistant' && !m.ended && m.text && (
+                            <div className="chat-generating-foot">
+                              <TypingDots small />
+                              <span>正在生成回复…</span>
+                            </div>
+                          )}
+                        </>
+                      )}
                       <AttachmentCards items={m.attachments} hasAttachment={m.hasAttachment} onOpenWeb={onOpenWeb} />
+                      {m.role === 'user' && sentFlash === m.messageId && (
+                        <div className="chat-sent-state">
+                          <IconCheck /> 已发送
+                        </div>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -496,9 +561,8 @@ export function ChatColumn({ account, visible, lightChat, onOpenWeb, onSeen }: P
                     <MessageBody text={s.text} />
                     <AttachmentCards items={s.attachments} hasAttachment={!!s.attachments?.length} onOpenWeb={onOpenWeb} />
                     <div className={`chat-send-state ${s.phase}`}>
-                      {s.phase === 'observed' && '发送中…'}
-                      {s.phase === 'submitted' && '已提交，待核对'}
-                      {s.phase === 'failed-before-submit' && '未提交（点击前失败）'}
+                      {(s.phase === 'observed' || s.phase === 'submitted') && '发送中…'}
+                      {s.phase === 'failed-before-submit' && '未发送（点击前失败）'}
                       {s.phase === 'unknown' && '投递结果未知，不会自动重发'}
                     </div>
                     {s.phase === 'unknown' && (
@@ -522,6 +586,18 @@ export function ChatColumn({ account, visible, lightChat, onOpenWeb, onSeen }: P
             {messages.length === 0 && local.length === 0 && subtasks.length === 0 && (
               <div className="chat-empty">还没有消息。输入内容后回车发送。</div>
             )}
+            {waitingForReply && (
+              <div className="chat-msg-group">
+                <div className="chat-row assistant">
+                  <div className="chat-msg assistant typing">
+                    <div className="chat-typing">
+                      <TypingDots />
+                      <span>{typingLabel}</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
           {!follow && (
             <button className="chat-unread" onClick={scrollToBottom}>
@@ -538,10 +614,11 @@ export function ChatColumn({ account, visible, lightChat, onOpenWeb, onSeen }: P
               ))}
             </div>
           )}
-          {snap.active.length > 0 && (
+          {snap.active.some((w) => w.kind === 'approval') && (
             <div className="chat-active">
-              {snap.active.map((w) =>
-                w.kind === 'approval' ? (
+              {snap.active
+                .filter((w) => w.kind === 'approval')
+                .map((w) => (
                   <button
                     key={`${w.turnId}:${w.workId}`}
                     className="chat-work approval action"
@@ -550,12 +627,7 @@ export function ChatColumn({ account, visible, lightChat, onOpenWeb, onSeen }: P
                   >
                     等待审批{onOpenWeb ? ' · 去处理' : ''}
                   </button>
-                ) : (
-                  <span key={`${w.turnId}:${w.workId}`} className={`chat-work ${w.kind}`}>
-                    {w.kind === 'tool' ? '工具运行中' : '子任务运行中'}
-                  </span>
-                )
-              )}
+                ))}
             </div>
           )}
           {(actionError ?? snap.error) && <div className="chat-error">{actionError ?? snap.error}</div>}
