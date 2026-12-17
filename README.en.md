@@ -36,7 +36,9 @@ Muse Panel is a macOS desktop app. It puts multiple [muse.ai](https://muse.ai) a
 ### Light on resources
 
 - Looping decorative animations in the page are paused automatically, so CPU use stays low even with several accounts on screen.
-- Accounts outside the current group are hidden and throttled. Accounts you rarely use can be put to sleep so they use no memory at all.
+- Choose a memory mode in Settings. Load visible columns only, keep recently used pages warm, preload the whole group, or use the lightweight panel to open one column at a time.
+- Pin pages for long tasks. Automatic unloading checks for drafts, generation, uploads and login state. These checks depend on the site’s layout. Unloaded pages keep their login storage and show cached information until reopened.
+- Scheduled usage checks only run on loaded, idle pages. The optional memory budget uses summed process working sets and can count shared memory more than once. Visible and protected pages may exceed the budget.
 
 ---
 

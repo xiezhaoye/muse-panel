@@ -30,6 +30,8 @@ function normalize(raw: Partial<AppConfig>): AppConfig {
     tabs: raw.tabs?.length ? raw.tabs : base.tabs,
     accounts: raw.accounts ?? {}
   }
+  // 升级时沿用用户原有的后台保留数量。新安装默认不留后台页。
+  if (raw.rules?.perf && raw.rules.perf.memoryMode == null) cfg.rules.perf.memoryMode = 1
   // 迁移：旧版默认每 30 分钟抓一次用量，改为 60 分钟（用户手动改过的值保留）
   if (raw.rules?.usage?.intervalMin === 30) cfg.rules.usage.intervalMin = DEFAULT_RULES.usage.intervalMin
   // 防御：间隔只能是 0（关闭）或正整数分钟，其它值一律回到默认 60

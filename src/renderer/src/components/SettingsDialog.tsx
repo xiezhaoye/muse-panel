@@ -1,3 +1,4 @@
+import type { AppConfig, ProcMetric, Rules } from '../../../shared/types'
 import { useEffect, useState } from 'react'
 
 /** 主进程推来的更新进度（见 src/main/updater.ts） */
@@ -11,7 +12,12 @@ interface Props {
   open: boolean
   onClose: () => void
   updateState: UpdateState
-  /** 后台保留页面数；0 = 不限 */
+  perf: Rules['perf']
+  onPerf: (patch: Partial<Rules['perf']>) => void
+  metrics: ProcMetric[]
+  accounts: AppConfig['accounts']
+  running: number
+  pressure: boolean
   warmPoolSize: number
   onWarmPoolSize: (n: number) => void
   /** 定时刷新间隔（分钟）；0 = 关闭 */
@@ -24,6 +30,7 @@ interface Props {
 type Section = 'general' | 'update' | 'about'
 
 const WARM_CHOICES: Array<[number, string]> = [
+  [-1, '不保留'],
   [1, '1'],
   [2, '2'],
   [3, '3'],
@@ -114,6 +121,7 @@ export function SettingsDialog({
   open,
   onClose,
   updateState,
+  perf, onPerf, metrics, accounts, running, pressure,
   warmPoolSize,
   onWarmPoolSize,
   autoRefreshMin,
@@ -199,27 +207,33 @@ export function SettingsDialog({
             {section === 'general' && (
               <>
                 <div className="set-group">
-                  <Row
-                    stacked
-                    label="定时刷新额度"
-                    desc="自动读取各账号用量，不弹窗；正在输入的账号会跳过。"
-                  >
-                    <Segmented value={autoRefreshMin} choices={REFRESH_CHOICES} onChange={onAutoRefreshMin} />
+                  <Row stacked label="内存模式" desc={[
+                    '只加载可见列，离开视野后立即检查并回收空闲页面。最小化 30 秒后释放空闲页。',
+                    '切组保留 10 秒，滚出视野保留 15 秒，随后按后台数量保留。最小化 1 分钟后释放空闲页。',
+                    '预加载当前组全部页面，后台最多保留 5 分钟。最小化时保留页面。',
+                    '只自动打开一列，点击其他列可切换。固定页面可同时使用。最小化 30 秒后释放空闲页。'
+                  ][perf.memoryMode]}>
+                    <Segmented value={perf.memoryMode} choices={[[0,'极致省内存'],[1,'智能均衡'],[2,'极速切换'],[3,'轻量面板']]}
+                      onChange={n => onPerf({ memoryMode: n, warmPoolSize: [-1, 1, 3, -1][n] })} />
                   </Row>
-                  <Row
-                    stacked
-                    label="后台保留页面"
-                    desc="额外保留几个后台页面（按最近使用淘汰），留得多切组快。"
-                  >
+                  <Row stacked label="后台保留页面" desc="按最近使用顺序保留。固定、生成中、有草稿或未确认空闲的页面受保护。">
                     <Segmented value={warmPoolSize} choices={WARM_CHOICES} onChange={onWarmPoolSize} />
                   </Row>
+                  <Row stacked label="内存预算" desc="进程工作集可能重复计算共享内存。超出预算会优先释放预览和后台空闲页面。">
+                    <Segmented value={perf.budgetMB} choices={[[0,'关闭'],[1024,'1 GB'],[1536,'1.5 GB'],[2048,'2 GB'],[4096,'4 GB']]}
+                      onChange={budgetMB => onPerf({ budgetMB })} />
+                  </Row>
+                  <Row stacked label="定时刷新额度" desc="只刷新已加载的空闲页面。手动刷新可临时打开休眠账号。">
+                    <Segmented value={autoRefreshMin} choices={REFRESH_CHOICES} onChange={onAutoRefreshMin} />
+                  </Row>
                 </div>
-                <p className="set-note">
-                  {autoRefreshMin
-                    ? `每 ${autoRefreshMin < 60 ? `${autoRefreshMin} 分钟` : `${autoRefreshMin / 60} 小时`}刷新一次。`
-                    : '当前不自动刷新，只在你点列头的 ↻ 时读取。'}
-                  {warmPoolSize ? `后台额外保留 ${warmPoolSize} 个页面。` : '所有页面常驻。'}
-                </p>
+                <div className="set-group">
+                  <Row label={`运行 ${running} / ${accountCount} 个页面 · 工作集合计 ${metrics.reduce((sum,m) => sum + m.memMB, 0)} MB`}
+                    desc={pressure ? '已超出预算，保留可见和受保护的页面。' : '每 15 秒更新，统计口径与活动监视器不同。'} />
+                  {metrics.map(m => <Row key={m.pid} label={m.account ? accounts[m.account]?.name ?? '账号页' : m.kind}>
+                    <span className="set-value">{m.memMB} MB</span>
+                  </Row>)}
+                </div>
               </>
             )}
 

@@ -2,7 +2,7 @@ import { contextBridge, ipcRenderer } from 'electron'
 import type { AppConfig, ProcMetric, Usage } from '../shared/types'
 import type { UsageReadResult, UsageStructured } from '../shared/usage-read'
 
-const CHANNELS = ['config:changed', 'usage:state', 'update:progress', 'ui:openSettings'] as const
+const CHANNELS = ['window:minimized', 'config:changed', 'usage:state', 'update:progress', 'ui:openSettings'] as const
 type Channel = (typeof CHANNELS)[number]
 
 const api = {
@@ -28,6 +28,7 @@ const api = {
   ): Promise<Usage | null> => ipcRenderer.invoke('usage:save', id, raw, bars, structured),
   // 开发面板：把 webContentsId 报给主进程，好在内存表里对上账号名
   reportWebContentsId: (accountId: string, wcId: number) => ipcRenderer.send('diag:wcId', accountId, wcId),
+  preview: (id: string): Promise<string | null> => ipcRenderer.invoke('page:preview', id),
   metrics: (): Promise<ProcMetric[]> => ipcRenderer.invoke('diag:metrics'),
   usageQueueState: (): Promise<Record<string, 'queued' | 'running' | 'idle'>> => ipcRenderer.invoke('usage:queueState'),
   clearAccountData: (id: string) => ipcRenderer.invoke('account:clearData', id),

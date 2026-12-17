@@ -244,7 +244,7 @@ body.dnd-active .webview-holder { pointer-events: none; } /* 拖拽时 webview �
 .set-close:hover { background: rgba(127,127,127,.14); color: var(--text); }
 
 .set-body { flex: 1; min-height: 0; overflow-y: auto; padding: 16px 18px 24px; display: flex; flex-direction: column; gap: 14px; }
-.set-group { background: var(--bg); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.set-group { flex-shrink: 0; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
 .set-row {
   display: flex; align-items: center; gap: 10px 16px; padding: 11px 14px;
   border-top: 1px solid var(--line); flex-wrap: wrap;

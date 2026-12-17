@@ -98,6 +98,8 @@ function createWindow(cfg: AppConfig): void {
   }
   win.on('resized', saveBounds)
   win.on('moved', saveBounds)
+  win.on('minimize', () => send('window:minimized', true))
+  win.on('restore', () => send('window:minimized', false))
   win.on('closed', () => (win = null))
 
   if (process.env.ELECTRON_RENDERER_URL) win.loadURL(process.env.ELECTRON_RENDERER_URL)
@@ -279,6 +281,22 @@ function registerIpc(): void {
   ipcMain.on('diag:wcId', (_e, accountId: string, wcId: number) => {
     if (wcId > 0) wcIdToAccount.set(wcId, accountId)
     else for (const [id, acc] of wcIdToAccount) if (acc === accountId) wcIdToAccount.delete(id)
+  })
+  let capturing = false
+  ipcMain.handle('page:preview', async (event, id: string) => {
+    if (capturing || event.sender !== win?.webContents) return null
+    const wcId = [...wcIdToAccount].find(([, account]) => account === id)?.[0]
+    const wc = wcId && webContents.fromId(wcId)
+    if (!wc || wc.hostWebContents !== event.sender) return null
+    capturing = true
+    try {
+      const img = await wc.capturePage()
+      return img.isEmpty() ? null : 'data:image/jpeg;base64,' + img.resize({ width: 360 }).toJPEG(55).toString('base64')
+    } catch {
+      return null
+    } finally {
+      capturing = false
+    }
   })
   ipcMain.handle('diag:metrics', () => collectMetrics())
   ipcMain.handle('account:clearData', async (_e, id: string) => {

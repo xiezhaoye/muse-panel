@@ -58,7 +58,7 @@ async function pump(): Promise<void> {
   if (!id) return
   runningId = id
   onState(id, 'running')
-  const r = await readOnce(id)
+  const r = await readOnce(id).catch((e) => ({ usage: null, error: friendly(String(e)), ms: 0 }))
   runningId = null
   pending.delete(id)
   resolvers.get(id)?.(r)
@@ -165,21 +165,21 @@ async function readAttempt(accountId: string): Promise<{ raw?: string; bars?: nu
       spellcheck: false
     }
   })
-  w.webContents.setFrameRate(1)
-  w.webContents.setAudioMuted(true)
+  let timer: ReturnType<typeof setTimeout> | undefined
   try {
-    await w.loadURL(cfg.homeUrl)
+    w.webContents.setFrameRate(1)
+    w.webContents.setAudioMuted(true)
+    // 导航卡住也必须释放窗口，不能阻塞后续账号。
     return await Promise.race([
-      w.webContents.executeJavaScript(usageScrapeScript(cfg.rules.usage)) as Promise<{
-        raw?: string
-        bars?: number[]
-        error?: string
-      }>,
-      new Promise<{ error: string }>((res) => setTimeout(() => res({ error: '超时' }), 20000))
+      w.loadURL(cfg.homeUrl).then(() => w.webContents.executeJavaScript(usageScrapeScript(cfg.rules.usage))),
+      new Promise<{ error: string }>((res) => {
+        timer = setTimeout(() => res({ error: '超时' }), 20000)
+      })
     ])
   } catch (e) {
     return { error: String(e) }
   } finally {
+    clearTimeout(timer)
     if (!w.isDestroyed()) w.destroy()
   }
 }

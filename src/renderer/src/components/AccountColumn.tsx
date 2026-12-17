@@ -19,6 +19,9 @@ interface Props {
   account: Account
   status: AccountStatus | null
   visible: boolean
+  onscreen: boolean
+  onViewport: (id: string, visible: boolean) => void
+  onActivate: () => void
   order: number
   mounted: boolean
   musePreload: string
@@ -141,13 +144,25 @@ export function AccountColumn(p: Props): React.JSX.Element {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [JSON.stringify(p.rules), a.id])
 
-  // 可见性同步给页面：隐藏的列把轮询降到 20 秒一次（省 CPU），切回来立刻补一次
-  const visibleRef = useRef(p.visible)
   useEffect(() => {
-    visibleRef.current = p.visible
+    if (!holder.current || !p.visible) return
+    const observer = new IntersectionObserver(([entry]) => {
+      p.onViewport(a.id, entry.intersectionRect.width > 0 && entry.intersectionRect.height > 0)
+    }, { threshold: [0, 0.001] })
+    observer.observe(holder.current)
+    return () => {
+      observer.disconnect()
+      p.onViewport(a.id, false)
+    }
+  }, [a.id, p.visible, p.onViewport])
+
+  // 可见性同步给页面：隐藏的列把轮询降到 20 秒一次（省 CPU），切回来立刻补一次
+  const visibleRef = useRef(p.onscreen)
+  useEffect(() => {
+    visibleRef.current = p.onscreen
     const e = registry.get(a.id)
-    if (e?.ready) e.el.send('muse:visibility', p.visible)
-  }, [p.visible, a.id])
+    if (e?.ready) e.el.send('muse:visibility', p.onscreen)
+  }, [p.onscreen, a.id])
 
 
   // webview 只创建一次，之后不随排序/切组移动 DOM（移动会导致页面重载）
@@ -161,7 +176,9 @@ export function AccountColumn(p: Props): React.JSX.Element {
     wv.className = 'webview'
     const onIpc = (e: Event): void => {
       const { channel, args } = e as unknown as { channel: string; args: unknown[] }
-      if (channel === 'muse:ready') {
+      if (registry.get(a.id)?.el !== wv) return
+      if (channel === 'muse:checked') registry.checked(a.id, wv, args[0] as number, args[1] as AccountStatus)
+      else if (channel === 'muse:ready') {
         registry.setReady(a.id, true)
         wv.send('muse:rules', rulesRef.current)
         wv.send('muse:visibility', visibleRef.current)
@@ -288,7 +305,8 @@ export function AccountColumn(p: Props): React.JSX.Element {
             <button
               className="menu-item"
               onClick={() => {
-                registry.get(a.id)?.el.reload()
+                if (p.mounted) registry.get(a.id)?.el.reload()
+                else if (!a.sleeping) p.onActivate()
                 setMenuOpen(false)
               }}
             >
@@ -333,6 +351,7 @@ export function AccountColumn(p: Props): React.JSX.Element {
               className={`menu-item ${!a.sleeping ? 'checked' : ''}`}
               onClick={() => {
                 if (a.sleeping) p.onChange((x) => (x.sleeping = false))
+                p.onActivate()
                 setMenuOpen(false)
               }}
             >
@@ -340,6 +359,15 @@ export function AccountColumn(p: Props): React.JSX.Element {
               <span className="mi-main">工作</span>
               <span className="mi-note">开机正常使用</span>
             </button>
+            {!a.sleeping && (
+              <button className={`menu-item ${a.pinned ? 'checked' : ''}`} onClick={() => {
+                p.onChange(x => (x.pinned = !x.pinned))
+                setMenuOpen(false)
+              }}>
+                <span className="mi-main">{a.pinned ? '取消固定' : '固定页面'}</span>
+                <span className="mi-note">禁止自动回收</span>
+              </button>
+            )}
             <button className={`menu-item ${a.sleeping ? 'checked' : ''}`} onClick={() => void confirmSleep()}>
               <span className="mi-icon"><IconMoon size={17} /></span>
               <span className="mi-main">休眠</span>
@@ -360,8 +388,16 @@ export function AccountColumn(p: Props): React.JSX.Element {
         )}
       </header>
       <div className="webview-holder" ref={holder}>
-        {p.snapshot && !loaded && <img className="snapshot" src={p.snapshot} alt="" />}
-        {a.sleeping && <div className="placeholder">已休眠 · 不占内存。在 ⚙ 菜单里选「工作」恢复</div>}
+        {p.mounted && p.onscreen && p.snapshot && !loaded && <img className="snapshot" src={p.snapshot} alt="" />}
+        {!a.sleeping && !p.mounted && p.visible && (
+          <div className="placeholder">
+            {p.rules.perf.memoryMode === 3 ? <>
+              {s?.lastAssistant && <p>上次回复 · {s.lastAssistant}</p>}
+              <button className="set-btn" onClick={p.onActivate}>激活页面</button>
+            </> : '等待加载…'}
+          </div>
+        )}
+        {a.sleeping && <div className="placeholder">已休眠。在 ⚙ 菜单里选「工作」恢复</div>}
       </div>
     </section>
   )
