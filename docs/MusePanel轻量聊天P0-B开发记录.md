@@ -15,7 +15,11 @@
 | 调度衔接 | `src/renderer/src/usePages.ts`、`AccountColumn.tsx` | 轻量聊天列不进网页挂载调度；「固定页面」只对网页生效；切回网页若页面有草稿/上传/生成中先探测并确认 |
 | 聊天列界面 | `src/renderer/src/components/ChatColumn.tsx`、`chatDraft.ts`、`styles.css` | 列内聊天、流式与终态、本地发送状态与动作、待审批/工具提示、独立子任务区、草稿按账号保留、上翻不跟随并计数新消息、模拟演练横幅 |
 | 设置开关 | `SettingsDialog.tsx` | 「轻量聊天（试验，P0）」与「模拟演练通道」两个开关；关闭总开关后所有账号回到完整网页，配置与登录分区不动 |
-| 测试 | `tests/chatConfig.test.mjs`、`tests/chatManager.test.mjs`、`tests/chat.cjs`、`tests/chatSession.test.mjs`（+1） | 见下 |
+| 测试 | `tests/chatConfig.test.mjs`、`tests/chatManager.test.mjs`、`tests/chat.cjs`、`tests/chat8.cjs`、`tests/chatSession.test.mjs`（+1） | 见下 |
+| P1 向上翻页 | `manager.loadOlder` + `chat:older` | 每次一页 30 条，去重并入 `older`，不改实时窗口；无更多后不再请求；整窗核对后丢弃旧页 |
+| P1 批量视图切换 | `App.switchGroupView`、组右键菜单 | 「本组切到轻量聊天 / 本组打开完整网页」；有草稿、上传中、生成中、待审批、未确认发送的账号默认跳过，并在确认框中逐条说明原因 |
+| P1 分组提醒 | `App.chatAlerts`、`TabBar` | 组名旁显示等待审批点、未读新消息数、进行中标记；只依据已有快照，通知不含正文 |
+| P1 已读锚点 | `ChatColumn.onSeen` → `App.chatSeen` | 可见时记录最新消息 ID，切走期间若仍有进行中接收，回来的新回复计为未读 |
 
 ## 交互
 
@@ -33,6 +37,7 @@ node --test tests/pagePolicy.test.mjs tests/chatSession.test.mjs \
   tests/chatConfig.test.mjs tests/chatManager.test.mjs            # 29/29 通过
 node_modules/.bin/electron tests/pages.cjs                        # PASS（原网页测试无回归）
 node_modules/.bin/electron tests/chat.cjs                         # PASS（新增端到端，见下）
+node_modules/.bin/electron tests/chat8.cjs                        # PASS（八账号两组装，切组 20 次零账号网页）
 ```
 
 `tests/chat.cjs` 使用隔离的 `MUSE_PANEL_USER_DATA` 与假 https 响应，覆盖：
@@ -42,13 +47,17 @@ node_modules/.bin/electron tests/chat.cjs                         # PASS（新�
 4. 列菜单切 a3 到完整网页生成 webview，再切回轻量聊天后卸载并恢复聊天列。
 5. 设置关闭轻量聊天总开关：全部账号回到完整网页（4 个 webview）；重新开启后回到 3 聊天列 + 1 网页。
 6. 关闭模拟通道：列内显示不可用原因与打开网页入口，不显示伪造消息；重新开启后可再次连接。
+7. 组右键「本组打开完整网页」：有草稿的 a1 被跳过并在确认框说明原因，其余切网页；再「本组切到轻量聊天」全部切回聊天列，最终 0 个 webview。
+
+`tests/chat8.cjs`：8 个账号分两组全部轻量聊天，并发发送含中文消息，连续切组 20 次（含流式接收中），全程 0 个账号 webview、无残留进程，消息只进对应账号列。
 
 ## 已知限制 / 未完成
 
 - **真实轻量通信仍未验证**：没有证据表明 Muse 提供无需账号网页的官方收发通道；真实发送 0 次，待用户单独授权后按《能力矩阵》里的清单实测。
 - 模拟回复只是本地占位文本，不是真实模型输出，不得用于真实性验收。
-- 仅单账号（单列）接线完成；四列/八账号的真实内存对照、切组 20 次资源回落、附图/审批/通知、向上分页加载与虚拟滚动属于 P1/P2。
-- 没有在真实 M1 环境下做 A/B 内存对照：需要真实账号网页与可用轻量通道，且不得覆盖正式 App 或数据。
+- 模拟通道下的四列/八账号与 20 次切组已由端到端测试覆盖；**真实账号网页对照与真实轻量通道的资源/内存 A/B 尚未做**（需要用户授权真实账号与可用通道，且不得覆盖正式 App 或数据）。
+- 未做：系统级后台通知（只做了组内提醒，避免默认展示正文）、附件预览、跨组搜索、状态总览、虚拟滚动（当前每列有界 30 条 + 向上分页）、真实额度轻量来源（沿用现有网页/离屏读取）。
+- 消息正文不落盘，重启界面后聊天记录依赖通道重新同步；模拟通道的历史只在主进程内存中。
 - 草稿只在渲染层内存（重启或重载界面清空），与 P0 约定一致；发送未核验前的输入副本保存在主进程 send 记录中。
 
 ## 回退

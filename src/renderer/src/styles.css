@@ -319,3 +319,9 @@ body.dnd-active .webview-holder { pointer-events: none; } /* 拖拽时 webview �
 .chat-input:focus { border-color: var(--accent); }
 .chat-compose-foot { display: flex; align-items: center; justify-content: space-between; }
 .chat-send { padding: 4px 14px; }
+.dot.approval { background: var(--warn); }
+.tab-unread { font-size: 10px; font-weight: 700; color: #fff; background: var(--accent); border-radius: 999px; padding: 0 4px; line-height: 14px; }
+.chat-more { align-self: center; border: 1px solid var(--line); background: var(--panel); color: var(--accent); border-radius: 999px; padding: 3px 12px; font-size: 12px; }
+.chat-more:hover { border-color: var(--accent); }
+.chat-msg.older { opacity: .85; }
+.chat-msg.subtask { font-size: 12px; opacity: .8; }

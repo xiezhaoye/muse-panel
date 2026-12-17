@@ -3,6 +3,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { ChatManager } from '../src/main/chat/manager.ts'
+import { MockChatTransport } from '../src/main/chat/mock.ts'
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms))
 
@@ -120,5 +121,41 @@ test('清理：切回网页/删除账号关闭通道，关闭总开关清空全�
   setSimulate(false)
   manager.prune(new Set(['a1']))
   assert.equal(manager.snapshot('a1').available, false)
+  manager.dispose()
+})
+
+test('向上按需加载更早历史：分页去重，实时窗口不受影响，无更多时不再翻页', async () => {
+  const mock = new MockChatTransport()
+  const b = await mock.bind('a1')
+  const rows = Array.from({ length: 70 }, (_, i) => ({
+    messageId: 'm' + i,
+    revision: 1,
+    at: i,
+    role: i % 2 ? 'assistant' : 'user',
+    text: 'msg ' + i,
+    ended: true
+  }))
+  mock.seed(b, { messages: rows, active: [], endedTurns: [] })
+  const manager = new ChatManager({ simulate: () => true, transportFactory: () => mock, onSnapshot: () => {} })
+  const first = await manager.setVisible('a1', true)
+  assert.equal(first.messages.length, 30)
+  assert.equal(first.messages[0].messageId, 'm40')
+  assert.equal(first.older.length, 0)
+  assert.equal(first.hasMoreHistory, true)
+
+  const p1 = await manager.loadOlder('a1')
+  assert.equal(p1.older.length, 30)
+  assert.equal(p1.older[0].messageId, 'm10')
+  assert.equal(p1.older.at(-1).messageId, 'm39')
+  assert.equal(p1.messages[0].messageId, 'm40')
+  assert.deepEqual(p1.older.map((m) => m.messageId), p1.older.map((m) => m.messageId).filter((v, i, a) => a.indexOf(v) === i))
+
+  const p2 = await manager.loadOlder('a1')
+  assert.equal(p2.older.length, 40)
+  assert.equal(p2.older[0].messageId, 'm0')
+  assert.equal(p2.hasMoreHistory, false)
+  const p3 = await manager.loadOlder('a1')
+  assert.equal(p3.older.length, 40)
+  assert.equal(p3.messages.length, 30, '向上加载不改变实时窗口')
   manager.dispose()
 })

@@ -35,6 +35,8 @@ interface Props {
   usageFlash: UsageFlash | null
   onRefreshUsage: () => void
   lightChat: LightChatRules
+  /** 聊天列可见时上报已看到的最新消息（用于分组未读） */
+  onChatSeen?: (accountId: string, messageId: string) => void
 }
 
 export type UsageFlash = { kind: 'ok' | 'same' | 'error'; text: string }
@@ -439,6 +441,7 @@ export function AccountColumn(p: Props): React.JSX.Element {
           visible={p.visible && p.onscreen}
           lightChat={p.lightChat}
           onOpenWeb={openWeb}
+          onSeen={p.onChatSeen ? (mid) => p.onChatSeen!(a.id, mid) : undefined}
         />
       ) : (
         <div className="webview-holder" ref={holder}>

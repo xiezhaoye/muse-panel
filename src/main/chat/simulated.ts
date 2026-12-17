@@ -239,6 +239,10 @@ export class SimulatedChatTransport implements ChatTransport {
     return Promise.resolve(matches.length === 1 ? matches[0].messageId : undefined)
   }
 
+  removeAccount(accountId: string): void {
+    this.remove(accountId)
+  }
+
   remove(accountId: string): void {
     const c = this.channels.get(accountId)
     if (c) c.listeners.clear()

@@ -2,7 +2,7 @@
 // 账号身份/代次/写锁、消息合并、历史核对、断线恢复与资源清理都在这里；
 // 渲染层只通过受限 IPC 拿普通数据快照并提交文本。
 // 日志默认只记脱敏标识、耗时与事件类型，不记录正文或凭据。
-import type { Binding, ChatEvent, ChatTransport, HistoryQuery, Payload, Send } from './model.ts'
+import type { Binding, ChatEvent, ChatTransport, HistoryQuery, Message, Payload, Send } from './model.ts'
 import type { ChatSnapshot } from '../../shared/chat.ts'
 import { unavailableSnapshot } from '../../shared/chat.ts'
 import { batchSnapshots } from './batch.ts'
@@ -16,6 +16,8 @@ export interface ChatManagerOptions {
   onSnapshot: (accountId: string, snapshot: ChatSnapshot) => void
   /** 可选脱敏日志出口 */
   log?: (line: { accountId: string; kind: string; ms?: number }) => void
+  /** 测试注入：返回自定义通道实例；省略时按 simulate 使用内置模拟演练通道 */
+  transportFactory?: () => ChatTransport | null
 }
 
 interface Entry {
@@ -30,6 +32,9 @@ interface Entry {
   queue: Promise<unknown>
   batch: { push(event: ChatEvent, value: ChatSnapshot): void; close(): void }
   disposed: boolean
+  /** 向上加载的更早消息（不参与实时合并） */
+  older: Message[]
+  hasMoreHistory: boolean
 }
 
 interface SnapshotBatch {
@@ -55,8 +60,9 @@ export class ChatManager {
     optsLog(this.opts, { accountId, kind, ms })
   }
 
-  private transport(): SimulatedChatTransport | null {
+  private transport(): ChatTransport | null {
     if (!this.opts.simulate()) return null
+    if (this.opts.transportFactory) return this.opts.transportFactory()
     if (!this.simulated) this.simulated = new SimulatedChatTransport()
     return this.simulated
   }
@@ -74,7 +80,9 @@ export class ChatManager {
       error: null,
       queue: Promise.resolve(),
       batch: { push: () => {}, close: () => {} },
-      disposed: false
+      disposed: false,
+      older: [],
+      hasMoreHistory: true
     }
     const batch: SnapshotBatch = batchSnapshots<ChatSnapshot>(
       (snap) => {
@@ -103,6 +111,8 @@ export class ChatManager {
     const turns: Record<string, string> = {}
     for (const m of s.messages) if (m.turnId && !(m.turnId in turns)) turns[m.turnId] = s.turnStatus(m.turnId)
     for (const w of s.active) if (!(w.turnId in turns)) turns[w.turnId] = s.turnStatus(w.turnId)
+    const liveIds = new Set([...view.main.map((m) => m.messageId), ...view.subtasks.map((m) => m.messageId)])
+    const older = entry.older.filter((m) => !liveIds.has(m.messageId))
     return {
       accountId,
       available: true,
@@ -115,6 +125,8 @@ export class ChatManager {
       error: entry.error ?? s.error ?? null,
       messages: view.main,
       subtasks: view.subtasks,
+      older,
+      hasMoreHistory: entry.hasMoreHistory,
       local: view.local,
       active: s.active.map((w) => ({ ...w })),
       sends: s.sends.map((x) => ({ ...x })),
@@ -178,6 +190,11 @@ export class ChatManager {
     try {
       const query: HistoryQuery = s.historyQuery()
       const history = await entry.transport.readHistory(s.binding, query)
+      // 无锚点的整窗核对后，之前向上翻的旧页可能与新窗口脱节，丢弃旧页
+      if (query.anchor == null) {
+        entry.older = []
+        entry.hasMoreHistory = true
+      }
       const e = this.localEvent(entry, { event: 'history.synced', history })
       s.apply(e)
       entry.error = null
@@ -316,6 +333,35 @@ export class ChatManager {
     })
   }
 
+  /** 向上按需加载更早历史（每次一页，去重后并入 older） */
+  loadOlder(accountId: string): Promise<ChatSnapshot> {
+    const entry = this.entries.get(accountId)
+    if (!entry?.session) return Promise.resolve(this.snapshot(accountId))
+    return this.enqueue(entry, async () => {
+      const s = entry.session!
+      if (!entry.hasMoreHistory) return this.build(accountId, entry)
+      const oldest = entry.older[0]?.messageId ?? s.messages[0]?.messageId
+      if (!oldest) {
+        entry.hasMoreHistory = false
+        this.publishNow(entry)
+        return this.build(accountId, entry)
+      }
+      try {
+        const page = await entry.transport.readHistory(s.binding, { before: oldest })
+        const known = new Set([...entry.older, ...s.messages].map((m) => m.messageId))
+        const fresh = page.messages.filter((m) => !known.has(m.messageId))
+        entry.older = [...fresh, ...entry.older]
+        entry.hasMoreHistory = page.messages.length >= 30
+        entry.error = null
+        this.log(accountId, 'older')
+      } catch (err) {
+        entry.error = `加载更早消息失败：${errText(err)}`
+      }
+      this.publishNow(entry)
+      return this.build(accountId, entry)
+    })
+  }
+
   remove(accountId: string): void {
     const entry = this.entries.get(accountId)
     if (!entry) return
@@ -324,7 +370,7 @@ export class ChatManager {
     entry.stop = undefined
     entry.batch.close()
     this.entries.delete(accountId)
-    if (entry.transport instanceof SimulatedChatTransport) entry.transport.remove(accountId)
+    entry.transport.removeAccount?.(accountId)
     this.log(accountId, 'remove')
     this.opts.onSnapshot(accountId, this.build(accountId, undefined))
   }

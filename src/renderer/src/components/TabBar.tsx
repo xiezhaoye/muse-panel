@@ -9,6 +9,9 @@ interface Props {
   tabs: Tab[]
   activeId: string | null
   busyCount: Record<string, number>
+  chatAlerts?: Record<string, { approval: number; unread: number; busy: number }>
+  lightChatEnabled?: boolean
+  onSwitchGroupView?: (id: string, mode: 'chat' | 'web') => void
   onSelect: (id: string) => void
   onRename: (id: string, name: string) => void
   onAdd: () => void
@@ -24,6 +27,7 @@ function TabItem(p: {
   color: string
   active: boolean
   busy: number
+  alerts?: { approval: number; unread: number; busy: number }
   editing: boolean
   onSelect: () => void
   onContext: (e: React.MouseEvent) => void
@@ -65,6 +69,12 @@ function TabItem(p: {
           <span className="tab-name">{p.tab.name}</span>
           <span className="tab-count">
             {p.busy > 0 && <i className="dot busy" />}
+            {(p.alerts?.approval ?? 0) > 0 && <i className="dot approval" title="等待审批" />}
+            {(p.alerts?.unread ?? 0) > 0 && (
+              <span className="tab-unread" title="未读新消息">
+                {p.alerts!.unread}
+              </span>
+            )}
             {p.tab.accountIds.length}
           </span>
         </>
@@ -104,6 +114,7 @@ export function TabBar(p: Props): React.JSX.Element {
             color={t.color ?? TAB_COLORS[i % TAB_COLORS.length]}
             active={t.id === p.activeId}
             busy={p.busyCount[t.id] ?? 0}
+            alerts={p.chatAlerts?.[t.id]}
             editing={editingId === t.id}
             onSelect={() => p.onSelect(t.id)}
             onContext={(e) => {
@@ -173,6 +184,30 @@ export function TabBar(p: Props): React.JSX.Element {
             </span>
             <span className="mi-main">组休眠</span>
           </button>
+          {p.lightChatEnabled && p.onSwitchGroupView && (
+            <button
+              className="menu-item"
+              onClick={() => {
+                const id = ctx.id
+                setCtx(null)
+                p.onSwitchGroupView!(id, 'chat')
+              }}
+            >
+              <span className="mi-main">本组切到轻量聊天</span>
+            </button>
+          )}
+          {p.onSwitchGroupView && (
+            <button
+              className="menu-item"
+              onClick={() => {
+                const id = ctx.id
+                setCtx(null)
+                p.onSwitchGroupView!(id, 'web')
+              }}
+            >
+              <span className="mi-main">本组打开完整网页</span>
+            </button>
+          )}
           <button
             className="menu-item danger"
             onClick={() => {

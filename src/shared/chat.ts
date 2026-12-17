@@ -100,6 +100,9 @@ export interface ChatSnapshot {
   error?: string | null
   messages: ChatView['main']
   subtasks: Message[]
+  /** 向上按需加载的更早消息（去重后） */
+  older: Message[]
+  hasMoreHistory: boolean
   local: Send[]
   active: Work[]
   sends: Send[]
@@ -116,6 +119,8 @@ export function unavailableSnapshot(accountId: string, reason: string): ChatSnap
     reason,
     messages: [],
     subtasks: [],
+    older: [],
+    hasMoreHistory: false,
     local: [],
     active: [],
     sends: [],

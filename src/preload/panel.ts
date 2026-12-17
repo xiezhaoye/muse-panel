@@ -44,6 +44,7 @@ const api = {
       ipcRenderer.invoke('chat:send', id, text, resendOf),
     sync: (id: string): Promise<ChatSnapshot> => ipcRenderer.invoke('chat:sync', id),
     verify: (id: string, sendId: string): Promise<ChatSnapshot> => ipcRenderer.invoke('chat:verify', id, sendId),
+    older: (id: string): Promise<ChatSnapshot> => ipcRenderer.invoke('chat:older', id),
     onSnapshot: (cb: (accountId: string, snapshot: ChatSnapshot) => void): (() => void) => {
       const h = (_e: unknown, accountId: string, snapshot: ChatSnapshot): void => cb(accountId, snapshot)
       ipcRenderer.on('chat:snapshot', h)

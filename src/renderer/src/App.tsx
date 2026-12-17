@@ -5,6 +5,8 @@ import { arrayMove, horizontalListSortingStrategy, SortableContext } from '@dnd-
 import type { Account, AccountStatus, AppConfig, Tab, Usage } from '../../shared/types'
 import { emptyUsage, resetLabel } from '../../shared/types'
 import { AccountColumn, type UsageFlash } from './components/AccountColumn'
+import { effectiveViewMode, type ChatSnapshot } from '../../shared/chat'
+import { getDraft } from './chatDraft'
 import { TabBar } from './components/TabBar'
 import { usePages } from './usePages'
 import { protectedPage } from './pagePolicy'
@@ -83,6 +85,14 @@ export function App(): React.JSX.Element {
   )
   const shownRef = useRef<string[]>([])
   const collision = useMemo(() => makeCollision(() => shownRef.current), [])
+
+  // ---------- 轻量聊天：快照、已读锚点与分组提醒 ----------
+  const [chatSnaps, setChatSnaps] = useState<Record<string, ChatSnapshot>>({})
+  const [chatSeen, setChatSeen] = useState<Record<string, string>>({})
+  useEffect(() => window.panel.chat.onSnapshot((id, snap) => setChatSnaps((m) => ({ ...m, [id]: snap }))), [])
+  const markChatSeen = useCallback((id: string, messageId: string) => {
+    setChatSeen((s) => (s[id] === messageId ? s : { ...s, [id]: messageId }))
+  }, [])
 
   // ---------- 初始化 ----------
   useEffect(() => {
@@ -320,6 +330,86 @@ export function App(): React.JSX.Element {
     return m
   }, [statuses, tabOf, mounted])
 
+  // 分组提醒：等待审批 / 未读新消息 / 进行中（只根据已有快照，不读取正文到通知）
+  const chatAlerts = useMemo(() => {
+    const m: Record<string, { approval: number; unread: number; busy: number }> = {}
+    if (!cfg) return m
+    for (const [id, snap] of Object.entries(chatSnaps)) {
+      const acc = cfg.accounts[id]
+      const tabId = tabOf[id]
+      if (!acc || !tabId || !snap.available) continue
+      if (effectiveViewMode(acc, cfg.rules.lightChat) !== 'chat') continue
+      const a = (m[tabId] ??= { approval: 0, unread: 0, busy: 0 })
+      if (snap.active.some((w) => w.kind === 'approval') || Object.values(snap.turns).includes('等待审批')) a.approval++
+      if (
+        snap.active.length > 0 ||
+        snap.local.some((x) => x.phase === 'observed' || x.phase === 'submitted')
+      ) {
+        a.busy++
+      }
+      const seen = chatSeen[id]
+      if (seen) {
+        const idx = snap.messages.findIndex((x) => x.messageId === seen)
+        if (idx >= 0) a.unread += snap.messages.slice(idx + 1).filter((x) => x.role === 'assistant').length
+      }
+    }
+    return m
+  }, [chatSnaps, chatSeen, cfg, tabOf])
+
+  // 整组切换展示方式：有草稿/上传/生成中/待审批/未确认发送的账号默认跳过并说明原因
+  const switchGroupView = useCallback(
+    async (tabId: string, mode: 'chat' | 'web'): Promise<void> => {
+      const c = cfgRef.current
+      const t = c?.tabs.find((x) => x.id === tabId)
+      if (!c || !t) return
+      const eligible: string[] = []
+      const skipped: string[] = []
+      for (const id of t.accountIds) {
+        const a = c.accounts[id]
+        if (!a || a.sleeping) continue
+        if (effectiveViewMode(a, c.rules.lightChat) === mode) continue
+        if (mode === 'chat') {
+          const fresh = registry.isReady(id) ? await registry.probe(id) : null
+          const st = fresh ?? registry.get(id)?.status ?? null
+          if (st && (st.busy || st.uploading))
+            skipped.push(`「${a.name}」完整网页${st.busy ? '正在生成回复' : '正在上传'}，不会关闭`)
+          else if (st?.draft) skipped.push(`「${a.name}」完整网页有未发送草稿`)
+          else if (fresh === null && registry.isReady(id)) skipped.push(`「${a.name}」完整网页未响应状态检查`)
+          else eligible.push(id)
+        } else {
+          const snap = await window.panel.chat.snapshot(id)
+          if (getDraft(id)) skipped.push(`「${a.name}」有未发送草稿`)
+          else if (
+            snap.available &&
+            (snap.active.some((w) => w.kind === 'approval') || Object.values(snap.turns).includes('等待审批'))
+          )
+            skipped.push(`「${a.name}」等待审批`)
+          else if (
+            snap.available &&
+            snap.sends.some((x) => x.phase === 'observed' || x.phase === 'submitted' || x.phase === 'unknown')
+          )
+            skipped.push(`「${a.name}」有未确认的发送`)
+          else eligible.push(id)
+        }
+      }
+      if (!eligible.length) {
+        await window.panel.confirm(
+          `没有可切换的账号。${skipped.length ? `\n${skipped.join('\n')}` : '这个组的账号已经是目标模式。'}`
+        )
+        return
+      }
+      const label = mode === 'chat' ? '轻量聊天（模拟演练）' : '完整网页'
+      const msg =
+        `把组「${t.name}」的 ${eligible.length} 个账号切到${label}？` +
+        (skipped.length ? `\n\n以下 ${skipped.length} 个账号默认跳过：\n${skipped.join('\n')}` : '')
+      if (!(await window.panel.confirm(msg))) return
+      update((cfg2) => {
+        for (const id of eligible) if (cfg2.accounts[id]) cfg2.accounts[id].viewMode = mode === 'chat' ? 'chat' : 'web'
+      })
+    },
+    [update]
+  )
+
   const collapsedFlag = !!cfg?.window.sidebarCollapsed
   useEffect(() => window.panel.setTrafficLights(!collapsedFlag), [collapsedFlag])
 
@@ -474,6 +564,9 @@ export function App(): React.JSX.Element {
             tabs={tabs}
             activeId={activeTab.id}
             busyCount={busyCount}
+            chatAlerts={chatAlerts}
+            lightChatEnabled={cfg.rules.lightChat.enabled}
+            onSwitchGroupView={(id, mode) => void switchGroupView(id, mode)}
             onSelect={(id) => void switchTab(id)}
             onRename={(id, name) => update((c) => (c.tabs.find((t) => t.id === id)!.name = name))}
             onAdd={() =>
@@ -536,6 +629,7 @@ export function App(): React.JSX.Element {
                   usageFlash={usageFlash[a.id] ?? null}
                   onRefreshUsage={() => void refreshUsage(a.id)}
                   lightChat={cfg.rules.lightChat}
+                  onChatSeen={markChatSeen}
                 />
               ))}
             </div>

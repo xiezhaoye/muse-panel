@@ -25,4 +25,8 @@ export interface ChatTransport {
    * 但不由通道广播，由调用方直接应用到会话。通道不存在时调用方自行补序号。
    */
   local?(binding: Binding, payload: Payload): ChatEvent
+  /** 可选：删除某账号的通道状态（如账号被删除时） */
+  removeAccount?(accountId: string): void
+  /** 可选：释放通道资源 */
+  dispose?(): void
 }

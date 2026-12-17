@@ -1,11 +1,18 @@
 // npm run build && node_modules/.bin/electron tests/chat.cjs
 // 轻量聊天 P0-B 端到端：单列收发、账号隔离、切组草稿、模式切换、功能开关
-const { app, BrowserWindow, webContents } = require('electron')
+const { app, BrowserWindow, webContents, dialog } = require('electron')
 const { mkdtempSync, writeFileSync } = require('node:fs')
 const { join } = require('node:path')
 const { tmpdir } = require('node:os')
 const { setTimeout: wait } = require('node:timers/promises')
 const assert = require('node:assert/strict')
+
+// 拦截确认框：记录文案并自动点「确定」，避免无头测试卡在原生对话框
+const dialogs = []
+dialog.showMessageBox = async (_win, opts) => {
+  dialogs.push(opts.message)
+  return { response: 1, checkboxChecked: false }
+}
 
 const path = mkdtempSync(join(tmpdir(), 'muse-chat-'))
 process.env.MUSE_PANEL_USER_DATA = path
@@ -74,6 +81,23 @@ app.whenReady().then(async () => {
       btn.click()
       return true
     })()`)
+  const groupMenu = async (labelIncludes) => {
+    await run(`(() => {
+      const tab = document.querySelectorAll('.tab')[0]
+      tab.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 120, clientY: 120 }))
+      return true
+    })()`)
+    await wait(250)
+    await run(`(() => {
+      const item = Array.from(document.querySelectorAll('.ctxmenu .menu-item')).find(
+        b => b.textContent.includes(${JSON.stringify(labelIncludes)})
+      )
+      if (!item) throw new Error('group menu item not found: ' + ${JSON.stringify(labelIncludes)})
+      item.click()
+      return true
+    })()`)
+    await wait(300)
+  }
   const columnMenu = async (name, labelIncludes) => {
     const clicked = await run(`(() => {
       const col = Array.from(document.querySelectorAll('.column')).find(
@@ -175,8 +199,22 @@ app.whenReady().then(async () => {
   await wait(1000)
   assert.match(await chatText('a0'), /模拟演练会话/)
 
-  // 财产/账号隔离兜底：整个过程结束后仍然只有一个账号网页
-  await checkPages(['a2'], 300)
+  // 7) 整组批量切换：有草稿的账号默认跳过并在确认框里说明原因
+  assert.equal(await run("document.querySelector('.chat-col[data-account=\"a1\"] .chat-input').value"), '草稿留住我')
+  await groupMenu('本组打开完整网页')
+  const skipMsg = dialogs.find((m) => m.includes('默认跳过'))
+  assert.ok(skipMsg, '应弹出带跳过原因的确认')
+  assert.match(skipMsg, /「a1」有未发送草稿/)
+  await checkPages(['a0', 'a2', 'a3'], 2800)
+  assert.deepEqual(await chatCols(), ['a1'])
+
+  // 反向：整组切到轻量聊天（a2 原本是网页，也一并切过来），无保护内容全部切换
+  await groupMenu('本组切到轻量聊天')
+  await checkPages([], 2800)
+  assert.deepEqual(await chatCols(), ['a0', 'a1', 'a2', 'a3'])
+
+  // 收尾：没有残留 webview / 账号网页进程
+  assert.equal(webContents.getAllWebContents().filter((w) => w.getType() === 'webview').length, 0)
   console.log('PASS')
   app.exit(0)
 }).catch((e) => {

@@ -324,6 +324,7 @@ function registerIpc(): void {
   )
   ipcMain.handle('chat:sync', (e, id) => chatApi(e).sync(knownAccount(id)))
   ipcMain.handle('chat:verify', (e, id, sendId) => chatApi(e).verify(knownAccount(id), String(sendId ?? '')))
+  ipcMain.handle('chat:older', (e, id) => chatApi(e).loadOlder(knownAccount(id)))
   ipcMain.handle('dialog:confirm', async (_e, message: string) => {
     if (!win) return false
     const r = await dialog.showMessageBox(win, { type: 'warning', buttons: ['取消', '确定'], defaultId: 0, cancelId: 0, message })

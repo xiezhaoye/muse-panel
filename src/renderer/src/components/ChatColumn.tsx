@@ -9,6 +9,8 @@ interface Props {
   visible: boolean
   lightChat: LightChatRules
   onOpenWeb: () => void
+  /** 可见时上报已看到的最新消息（用于分组未读提醒） */
+  onSeen?: (messageId: string) => void
 }
 
 const CONNECTION_LABEL: Record<string, string> = {
@@ -19,7 +21,7 @@ const CONNECTION_LABEL: Record<string, string> = {
   unknown: '状态未知'
 }
 
-export function ChatColumn({ account, visible, lightChat, onOpenWeb }: Props): React.JSX.Element {
+export function ChatColumn({ account, visible, lightChat, onOpenWeb, onSeen }: Props): React.JSX.Element {
   const [snap, setSnap] = useState<ChatSnapshot | null>(null)
   const [draft, setDraftState] = useState(() => getDraft(account.id))
   const [sending, setSending] = useState(false)
@@ -29,6 +31,8 @@ export function ChatColumn({ account, visible, lightChat, onOpenWeb }: Props): R
   const listRef = useRef<HTMLDivElement>(null)
   const followRef = useRef(true)
   const prevCount = useRef(0)
+  const prevOlder = useRef(0)
+  const loadingOlder = useRef(false)
 
   // 订阅主进程推来的快照（只接收本账号）
   useEffect(() => {
@@ -69,11 +73,45 @@ export function ChatColumn({ account, visible, lightChat, onOpenWeb }: Props): R
     const total = (snap?.messages.length ?? 0) + (snap?.subtasks.length ?? 0) + (snap?.local.length ?? 0)
     const delta = total - prevCount.current
     prevCount.current = total
+    const olderLen = snap?.older.length ?? 0
+    const prepended = olderLen !== prevOlder.current
+    prevOlder.current = olderLen
+    if (prepended) return // 向上翻页自己保持位置，不当作新消息跟随
     const el = listRef.current
     if (!el) return
     if (followRef.current) el.scrollTop = el.scrollHeight
     else if (delta > 0) setUnread((n) => n + delta)
   }, [snap])
+
+  // 可见时记录已读锚点（只上报最新一条消息 ID）
+  useEffect(() => {
+    if (!visible || !snap?.available) return
+    const last = snap.messages.at(-1)
+    if (last) onSeen?.(last.messageId)
+  }, [visible, snap, onSeen])
+
+  // 向上按需加载更早历史；加载后保持当前阅读位置
+  const loadOlder = async (): Promise<void> => {
+    if (loadingOlder.current || !snap?.hasMoreHistory) return
+    loadingOlder.current = true
+    setActionError(null)
+    const el = listRef.current
+    const beforeHeight = el?.scrollHeight ?? 0
+    const beforeTop = el?.scrollTop ?? 0
+    try {
+      const next = await window.panel.chat.older(account.id)
+      setSnap(next)
+      requestAnimationFrame(() => {
+        const cur = listRef.current
+        if (!cur) return
+        cur.scrollTop = cur.scrollHeight - beforeHeight + beforeTop
+      })
+    } catch (e) {
+      setActionError(String(e))
+    } finally {
+      loadingOlder.current = false
+    }
+  }
 
   const onScroll = (): void => {
     const el = listRef.current
@@ -188,6 +226,16 @@ export function ChatColumn({ account, visible, lightChat, onOpenWeb }: Props): R
             </button>
           </div>
           <div className="chat-list" ref={listRef} onScroll={onScroll}>
+            {snap.hasMoreHistory && (
+              <button className="chat-more" onClick={() => void loadOlder()}>
+                加载更早消息
+              </button>
+            )}
+            {snap.older.map((m) => (
+              <div key={m.messageId} className={`chat-msg older ${m.role}`}>
+                <div className="chat-text">{m.text}</div>
+              </div>
+            ))}
             {messages.map((m) => (
               <div key={m.messageId} className={`chat-msg ${m.role}`}>
                 {m.role === 'assistant' && m.owner === '归属未确定' && <span className="chat-owner">归属未确定</span>}
