@@ -236,15 +236,14 @@ export function SettingsDialog({
                   </Row>
                   <Row
                     stacked
-                    label="试验通道"
-                    desc="模拟演练不联网、不发真实消息；网页兼容通道使用真实账号，但会在后台加载该账号的完整 Muse 网页（非轻量、占用额外内存）。目前尚无已验证的独立轻量通道。"
+                    label="轻量通道"
+                    desc="只使用轻量通道完成聊天；不再为聊天加载完整账号网页（含隐藏的后台网页）。目前可用的是本机模拟演练（不联网、不发真实消息）；真实轻量通道尚无平台允许的独立接口。"
                   >
                     <Segmented
                       value={lightChat.channel}
                       choices={[
                         ['none', '关闭'],
-                        ['simulated', '模拟演练'],
-                        ['webpage', '网页兼容']
+                        ['simulated', '模拟演练']
                       ]}
                       onChange={(v) => onLightChat({ channel: v as LightChatRules['channel'] })}
                     />

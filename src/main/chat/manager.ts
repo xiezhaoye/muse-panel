@@ -25,17 +25,14 @@ export interface ChatManagerOptions {
   onSnapshot: (accountId: string, snapshot: ChatSnapshot) => void
   /** 可选脱敏日志出口 */
   log?: (line: { accountId: string; kind: string; ms?: number }) => void
-  /**
-   * 可选：注入通道实例。省略时 simulated 用内置模拟演练通道；
-   * webpage（网页兼容通道）需要宿主传入（依赖 Electron，不在纯逻辑层导入）。
-   */
-  createTransport?: (channel: 'simulated' | 'webpage') => ChatTransport | null
+  /** 测试/宿主可注入通道实例；省略时 simulated 用内置模拟演练通道 */
+  createTransport?: (channel: 'simulated') => ChatTransport | null
 }
 
 interface Entry {
   accountId: string
   transport: ChatTransport
-  channel: 'simulated' | 'webpage'
+  channel: 'simulated'
   binding?: Binding
   session?: ChatSession
   stop?: () => void
@@ -60,7 +57,7 @@ function errText(err: unknown): string {
 
 export class ChatManager {
   private entries = new Map<string, Entry>()
-  private transportInstance: { channel: 'simulated' | 'webpage'; transport: ChatTransport } | null = null
+  private transportInstance: { channel: 'simulated'; transport: ChatTransport } | null = null
   private opts: ChatManagerOptions
 
   constructor(opts: ChatManagerOptions) {
@@ -81,27 +78,20 @@ export class ChatManager {
   }
 
   private transport(): ChatTransport | null {
-    const ch = this.opts.channel()
-    if (ch === 'none') {
+    if (this.opts.channel() === 'none') {
       this.releaseTransport()
       return null
     }
-    if (!this.transportInstance || this.transportInstance.channel !== ch) {
-      this.releaseTransport()
-      const t = this.opts.createTransport
-        ? this.opts.createTransport(ch)
-        : ch === 'simulated'
-          ? new SimulatedChatTransport()
-          : null
+    if (!this.transportInstance) {
+      const t = this.opts.createTransport ? this.opts.createTransport('simulated') : new SimulatedChatTransport()
       if (!t) return null
-      this.transportInstance = { channel: ch, transport: t }
+      this.transportInstance = { channel: 'simulated', transport: t }
     }
     return this.transportInstance.transport
   }
 
   private ensureEntry(accountId: string): Entry | null {
-    const channel = this.opts.channel()
-    if (channel === 'none') return null
+    if (this.opts.channel() === 'none') return null
     const transport = this.transport()
     if (!transport) return null
     const existing = this.entries.get(accountId)
@@ -109,7 +99,7 @@ export class ChatManager {
     const entry: Entry = {
       accountId,
       transport,
-      channel,
+      channel: 'simulated',
       visible: false,
       error: null,
       queue: Promise.resolve(),
@@ -150,11 +140,8 @@ export class ChatManager {
     return {
       accountId,
       available: true,
-      transport: entry.channel === 'simulated' ? 'simulated' : 'web-compat',
-      simulated: entry.channel === 'simulated',
-      ...(entry.channel === 'webpage'
-        ? { warning: '网页兼容通道：后台加载该账号完整 Muse 网页（非轻量，占用额外内存），列隐藏且空闲时释放' }
-        : {}),
+      transport: 'simulated',
+      simulated: true,
       conversationId: s.binding.conversationId,
       epoch: s.binding.epoch,
       connection: s.connection,
@@ -173,12 +160,10 @@ export class ChatManager {
 
   private reason(accountId: string): string {
     void accountId
-    const ch = this.opts.channel()
-    if (ch === 'none') {
-      return '当前未启用轻量聊天试验通道：请在「设置 → 通用 → 试验通道」选择「模拟演练」或「网页兼容（后台网页）」，或打开完整网页。'
+    if (this.opts.channel() === 'none') {
+      return '当前未启用轻量聊天通道：请在「设置 → 通用 → 轻量通道」选择「模拟演练」。真实轻量通道尚无平台允许的独立接口，可打开完整网页手动处理。'
     }
-    if (ch === 'webpage') return '网页兼容通道尚未连接，请重新切换到轻量聊天，或打开完整网页。'
-    return '模拟通道尚未连接，请重新切换到轻量聊天，或打开完整网页。'
+    return '模拟通道尚未连接，请重新切换到轻量聊天，或打开完整网页手动处理。'
   }
 
   snapshot(accountId: string): ChatSnapshot {
@@ -466,7 +451,7 @@ export class ChatManager {
       this.clearAll()
       return
     }
-    if (this.transportInstance && this.transportInstance.channel !== ch) {
+    if (this.transportInstance && this.transportInstance.channel !== 'simulated') {
       this.clearAll()
       return
     }

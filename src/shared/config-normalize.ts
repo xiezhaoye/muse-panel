@@ -5,8 +5,8 @@ import { DEFAULT_LIGHT_CHAT, type LightChatRules } from './chat.ts'
 function normalizeLightChat(raw: (Partial<LightChatRules> & { simulate?: boolean }) | undefined): LightChatRules {
   const enabled = typeof raw?.enabled === 'boolean' ? raw.enabled : DEFAULT_LIGHT_CHAT.enabled
   let channel: LightChatRules['channel']
-  if (raw?.channel === 'none' || raw?.channel === 'simulated' || raw?.channel === 'webpage') channel = raw.channel
-  // 兼容本日早期开发版的 simulate 布尔值
+  if (raw?.channel === 'none' || raw?.channel === 'simulated') channel = raw.channel
+  // 兼容早期开发版的 simulate 布尔值；已移除的 webpage（后台完整网页）回到关闭
   else if (typeof raw?.simulate === 'boolean') channel = raw.simulate ? 'simulated' : 'none'
   else channel = DEFAULT_LIGHT_CHAT.channel
   return { enabled, channel }

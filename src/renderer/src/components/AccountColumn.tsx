@@ -357,10 +357,7 @@ export function AccountColumn(p: Props): React.JSX.Element {
                 </button>
               ) : (
                 <button className="menu-item" onClick={() => void openChat()}>
-                  <span className="mi-main">
-                    轻量聊天
-                    {p.lightChat.channel === 'simulated' ? '（模拟演练）' : p.lightChat.channel === 'webpage' ? '（网页兼容）' : ''}
-                  </span>
+                  <span className="mi-main">轻量聊天{p.lightChat.channel === 'simulated' ? '（模拟演练）' : ''}</span>
                   <span className="mi-note">不加载完整网页</span>
                 </button>
               )
@@ -443,7 +440,6 @@ export function AccountColumn(p: Props): React.JSX.Element {
           account={a}
           visible={p.visible && p.onscreen}
           lightChat={p.lightChat}
-          onOpenWeb={openWeb}
           onSeen={p.onChatSeen ? (mid) => p.onChatSeen!(a.id, mid) : undefined}
         />
       ) : (

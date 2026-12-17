@@ -362,3 +362,4 @@ body.dnd-active .webview-holder { pointer-events: none; } /* 拖拽时 webview �
 .search-role.user { background: rgba(47, 158, 107, .12); color: var(--ok); }
 .search-snippet { font-size: 12px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; color: var(--text); }
 .search-snippet mark { background: rgba(212, 121, 28, .28); color: inherit; border-radius: 2px; }
+.chat-hint { font-size: 11px; color: var(--muted); }

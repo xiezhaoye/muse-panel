@@ -98,7 +98,8 @@ test('试验通道取值校验与旧 simulate 字段迁移', () => {
   const mk = (lightChat) => normalizeConfig({ rules: { lightChat } })
   assert.equal(mk({ simulate: false }).rules.lightChat.channel, 'none')
   assert.equal(mk({ simulate: true }).rules.lightChat.channel, 'simulated')
-  assert.equal(mk({ channel: 'webpage', enabled: true }).rules.lightChat.channel, 'webpage')
+  // 已移除的 webpage（后台完整网页）不再被接受，回到默认
+  assert.equal(mk({ channel: 'webpage', enabled: true }).rules.lightChat.channel, 'simulated')
   assert.equal(mk({ channel: 'bogus' }).rules.lightChat.channel, 'simulated')
   // 归一化后不再保留旧 simulate 字段
   const c = mk({ simulate: false, enabled: true })

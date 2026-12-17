@@ -22,7 +22,7 @@ test('关闭模拟通道：明确不可用并说明原因，不产生会话', as
   const snap = manager.snapshot('a1')
   assert.equal(snap.available, false)
   assert.equal(snap.transport, 'none')
-  assert.match(snap.reason, /当前未启用轻量聊天试验通道/)
+  assert.match(snap.reason, /当前未启用轻量聊天通道/)
   const r = await manager.send('a1', '你好')
   assert.equal(r.ok, false)
   assert.equal(r.snapshot.available, false)
@@ -164,14 +164,15 @@ test('向上按需加载更早历史：分页去重，实时窗口不受影响�
   manager.dispose()
 })
 
-test('网页兼容通道需要宿主提供实现，否则明确不可用', async () => {
-  const manager = new ChatManager({ channel: () => 'webpage', onSnapshot: () => {} })
+test('轻量通道关闭时不再提供完整网页兜底：明确不可用且不产生发送', async () => {
+  const manager = new ChatManager({ channel: () => 'none', onSnapshot: () => {} })
   const snap = manager.snapshot('a1')
   assert.equal(snap.available, false)
   assert.equal(snap.transport, 'none')
-  assert.match(snap.reason, /网页兼容通道尚未连接/)
+  assert.match(snap.reason, /真实轻量通道尚无平台允许的独立接口/)
   const r = await manager.send('a1', '你好')
   assert.equal(r.ok, false)
+  assert.equal(r.snapshot.available, false)
   manager.dispose()
 })
 

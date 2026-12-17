@@ -181,20 +181,19 @@ app.whenReady().then(async () => {
   await checkPages(['a2'], 3200)
   assert.deepEqual(await chatCols(), ['a0', 'a1', 'a3'])
 
-  // 6) 关闭模拟通道：聊天列明确显示不可用原因与打开网页入口，不伪造内容
+  // 6) 轻量通道选「关闭」：聊天列明确显示未启用原因，不伪造内容
   win.webContents.send('ui:openSettings')
   await wait(300)
-  await clickSeg('试验通道', '关闭')
+  await clickSeg('轻量通道', '关闭')
   await run("document.querySelector('.set-close').click()")
   await wait(800)
   const off = await chatText('a0')
-  assert.match(off, /当前未启用轻量聊天试验通道/)
-  assert.match(off, /打开完整网页/)
+  assert.match(off, /当前未启用轻量聊天通道/)
   assert.doesNotMatch(off, /模拟演练会话/)
 
   win.webContents.send('ui:openSettings')
   await wait(300)
-  await clickSeg('试验通道', '模拟演练')
+  await clickSeg('轻量通道', '模拟演练')
   await run("document.querySelector('.set-close').click()")
   await wait(1000)
   assert.match(await chatText('a0'), /模拟演练会话/)

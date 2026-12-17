@@ -431,15 +431,7 @@ export function App(): React.JSX.Element {
         )
         return
       }
-      const ch = c.rules.lightChat.channel
-      const label =
-        mode === 'chat'
-          ? ch === 'simulated'
-            ? '轻量聊天（模拟演练）'
-            : ch === 'webpage'
-              ? '轻量聊天（网页兼容）'
-              : '轻量聊天'
-          : '完整网页'
+      const label = mode === 'chat' ? '轻量聊天（模拟演练）' : '完整网页'
       const msg =
         `把组「${t.name}」的 ${eligible.length} 个账号切到${label}？` +
         (skipped.length ? `\n\n以下 ${skipped.length} 个账号默认跳过：\n${skipped.join('\n')}` : '')

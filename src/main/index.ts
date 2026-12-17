@@ -24,8 +24,7 @@ import {
 import { appendUsageLog, initUsageQueue, refreshUsage, saveUsage, usageQueueState } from './usage'
 import { ChatManager } from './chat/manager'
 import { SimulatedChatTransport } from './chat/simulated'
-import { WebpageChatTransport } from './chat/webpage'
-import { effectiveViewMode, type LightChatChannel } from '../shared/chat'
+import { effectiveViewMode } from '../shared/chat'
 import { checkForUpdates, initUpdater, installUpdate, pendingUpdateVersion } from './updater'
 import type { AppConfig } from '../shared/types'
 import { usageScrapeScript, type UsageReadResult, type UsageStructured } from '../shared/usage-read'
@@ -346,12 +345,11 @@ app.whenReady().then(() => {
   // 账号页面里用不上拼写检查，关掉省一点内存和 CPU
   app.on('session-created', (ses) => ses.setSpellCheckerEnabled(false))
   const cfg = loadConfig()
-  // 账号网页兼容通道用普通 Chrome UA（与 webview 一致）
-  const webpageTransport = new WebpageChatTransport({ homeUrl: 'https://muse.ai/' })
+  // 轻量聊天只走轻量通道（当前为模拟演练；完整网页不再作为聊天通道）
   const simulatedTransport = new SimulatedChatTransport()
   chat = new ChatManager({
     channel: () => getConfig().rules.lightChat.channel,
-    createTransport: (ch: 'simulated' | 'webpage') => (ch === 'simulated' ? simulatedTransport : webpageTransport),
+    createTransport: () => simulatedTransport,
     onSnapshot: (accountId, snapshot) => send('chat:snapshot', accountId, snapshot)
   })
   buildMenu()

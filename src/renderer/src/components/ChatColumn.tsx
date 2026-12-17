@@ -8,7 +8,6 @@ interface Props {
   /** 所在列在可见分组内、在视口内且窗口未最小化 */
   visible: boolean
   lightChat: LightChatRules
-  onOpenWeb: () => void
   /** 可见时上报已看到的最新消息（用于分组未读提醒） */
   onSeen?: (messageId: string) => void
 }
@@ -21,7 +20,7 @@ const CONNECTION_LABEL: Record<string, string> = {
   unknown: '状态未知'
 }
 
-export function ChatColumn({ account, visible, lightChat, onOpenWeb, onSeen }: Props): React.JSX.Element {
+export function ChatColumn({ account, visible, lightChat, onSeen }: Props): React.JSX.Element {
   const [snap, setSnap] = useState<ChatSnapshot | null>(null)
   const [draft, setDraftState] = useState(() => getDraft(account.id))
   const [sending, setSending] = useState(false)
@@ -192,29 +191,16 @@ export function ChatColumn({ account, visible, lightChat, onOpenWeb, onSeen }: P
   return (
     <div className="chat-col" data-account={account.id}>
       {snap?.simulated && <div className="chat-banner">模拟演练通道 · 非真实账号数据，不会发送到 Muse</div>}
-      {snap?.transport === 'web-compat' && (
-        <div className="chat-banner warn" title={snap.warning}>
-          网页兼容通道 · 后台加载该账号完整网页（非轻量）
-        </div>
-      )}
       {!snap ? (
         <div className="chat-placeholder">正在连接轻量聊天…</div>
       ) : !snap.available && !visible ? (
         <div className="chat-placeholder">
-          <p>这一列不在当前视口或分组内。滚动或切回这一列后再连接；也可以直接打开完整网页。</p>
-          <div className="chat-placeholder-actions">
-            <button className="set-btn" onClick={onOpenWeb}>
-              打开完整网页
-            </button>
-          </div>
+          <p>这一列不在当前视口或分组内。滚动或切回这一列后再连接。</p>
         </div>
       ) : !snap.available ? (
         <div className="chat-placeholder">
           <p>{snap.reason ?? '轻量聊天不可用'}</p>
           <div className="chat-placeholder-actions">
-            <button className="set-btn primary" onClick={onOpenWeb}>
-              打开完整网页
-            </button>
             <button className="set-btn" onClick={() => void syncNow()}>
               重试
             </button>
@@ -248,11 +234,7 @@ export function ChatColumn({ account, visible, lightChat, onOpenWeb, onSeen }: P
                   {m.text}
                   {m.role === 'assistant' && !m.ended && <span className="chat-caret" />}
                 </div>
-                {m.hasAttachment && (
-                  <button className="chat-attach" title="附件/卡片无法在轻量列完整展示" onClick={onOpenWeb}>
-                    含附件或卡片 · 在完整网页查看
-                  </button>
-                )}
+                {m.hasAttachment && <div className="chat-attach">含附件或卡片（轻量列暂不渲染）</div>}
               </div>
             ))}
             {local.map((s) => (
@@ -269,9 +251,6 @@ export function ChatColumn({ account, visible, lightChat, onOpenWeb, onSeen }: P
                     <button className="chat-link" onClick={() => void verify(s.sendId)}>
                       核对历史
                     </button>
-                    <button className="chat-link" onClick={onOpenWeb}>
-                      打开网页
-                    </button>
                   </div>
                 )}
                 {s.phase === 'failed-before-submit' && (
@@ -279,15 +258,12 @@ export function ChatColumn({ account, visible, lightChat, onOpenWeb, onSeen }: P
                     <button className="chat-link" disabled={sending} onClick={() => void resend(s.sendId, s.text)}>
                       重新发送
                     </button>
-                    <button className="chat-link" onClick={onOpenWeb}>
-                      打开网页
-                    </button>
                   </div>
                 )}
               </div>
             ))}
             {messages.length === 0 && local.length === 0 && subtasks.length === 0 && (
-              <div className="chat-empty">还没有消息。输入内容后回车发送；附件和审批请用完整网页处理。</div>
+              <div className="chat-empty">还没有消息。输入内容后回车发送。</div>
             )}
           </div>
           {!follow && (
@@ -320,13 +296,7 @@ export function ChatColumn({ account, visible, lightChat, onOpenWeb, onSeen }: P
               className="chat-input"
               rows={2}
               value={draft}
-              placeholder={
-                snap.simulated
-                  ? '输入消息（模拟演练，不会发到 Muse）'
-                  : snap.transport === 'web-compat'
-                    ? '输入消息（网页兼容通道：真实账号）'
-                    : '输入消息'
-              }
+              placeholder={snap.simulated ? '输入消息（模拟演练，不会发到 Muse）' : '输入消息'}
               spellCheck={false}
               onChange={(e) => updateDraft(e.target.value)}
               onKeyDown={(e) => {
@@ -337,9 +307,7 @@ export function ChatColumn({ account, visible, lightChat, onOpenWeb, onSeen }: P
               }}
             />
             <div className="chat-compose-foot">
-              <button className="chat-link" onClick={onOpenWeb}>
-                打开完整网页
-              </button>
+              <span className="chat-hint">轻量通道</span>
               <button className="set-btn primary chat-send" disabled={!draft.trim() || busy} onClick={() => void submit()}>
                 {sending ? '发送中…' : '发送'}
               </button>

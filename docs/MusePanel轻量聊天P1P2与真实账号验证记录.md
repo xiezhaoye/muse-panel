@@ -1,14 +1,18 @@
 # Muse Panel 轻量聊天 P1/P2 与真实账号验证记录
 
+> **后续变更（2026-12-17）**：按用户决定「先放弃完整网页的模式，全部用轻量通道来完成」，本文第 1–3 节的「网页兼容通道（后台隐藏完整网页）」已从代码与界面中移除（`src/main/chat/webpage.ts`、`tests/webpage.cjs` 删除；`rules.lightChat.channel` 只保留 `none` / `simulated`）。下文的 Bob 真实收发结果保留为历史证据，不再对应任何可用通道。
+>
+> 关于真实轻量通道的可行性边界：Muse 网页聊天的实际数据面是私有的 Noise 网关（`GET /api/session` 给出 `wss://<vm>.metaaivm.com/`；`POST /api/hatch/noise-notary-token` 需同源头并返回 ed25519 `notaryToken`；握手为 Noise_XX_25519_AESGCM_SHA256，之后是 protobuf 帧、zstd 压缩、streamId 复用与订阅事件，且带 VM 信任校验/凭据解析）。没有发现平台公开或明确允许的独立 HTTP/SSE 聊天接口。未移植该私有协议：风险高、非官方支持、且需要更多真实账号授权测试。因此目前轻量通道只有模拟演练实现，等有平台允许的接口或用户明确指示再做真实通道。
+
 日期：2026-12-17　｜　范围：Muse Panel（Muse Bridge 未改动）　｜　真实账号：Bob（`amv943pa1`，用户授权 1 次真实发送）
 
-## 1. 试验通道配置（替代原「模拟演练开关」）
+## 1. 试验通道配置（已更新）
 
-`rules.lightChat = { enabled: boolean, channel: 'none' | 'simulated' | 'webpage' }`
+当前：`rules.lightChat = { enabled: boolean, channel: 'none' | 'simulated' }`（`webpage` 已移除；旧值与 `simulate` 布尔在归一化时迁移，`webpage` 落到默认 `simulated` 或按配置显式关闭）。以下原始记录保留当时的 `webpage` 说明。
 
 - `none`：列内明确显示未启用原因 +「打开完整网页 / 重试」。
 - `simulated`（默认）：本机模拟演练，不联网、不开窗、不发真实消息；列内横幅「模拟演练通道 · 非真实账号数据」。
-- `webpage`：**网页兼容通道**——真实账号，但**不是轻量通道**：在该账号自己的登录分区 `persist:muse-<id>` 上由一个隐藏 `BrowserWindow` 加载 `https://muse.ai/`，用 DOM 观察消息与流式变化；列内横幅「网页兼容通道 · 后台加载该账号完整网页（非轻量）」。
+- ~~`webpage`：网页兼容通道~~（已移除）：真实账号但在隐藏 BrowserWindow 加载 `https://muse.ai/`，DOM 观察消息；列内横幅「网页兼容通道 · 后台加载该账号完整网页（非轻量）」。用户随后决定放弃完整网页模式，不再保留该实现。
 - 旧开发版的 `simulate: boolean` 在归一化时迁移：`false → none`、`true → simulated`，归一化后不再保留 `simulate`。
 - 手动休眠优先于模式；整组切换（组右键「本组切到轻量聊天 / 本组打开完整网页」）会跳过有草稿/上传/生成中/待审批/未确认发送的账号并逐条说明原因。
 

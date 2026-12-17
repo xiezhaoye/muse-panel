@@ -8,9 +8,9 @@
 |---|---|---|
 | 共享类型与开关判定 | `src/shared/chat.ts` | 事件/快照类型、`effectiveViewMode`（休眠 > 总开关 > `viewMode`） |
 | 配置归一化（可单测） | `src/shared/config-normalize.ts` | 旧配置升级保留全部原字段；新增 `account.viewMode`（仅接受 `chat`）与 `rules.lightChat` |
-| 账号展示方式 | `src/shared/types.ts`、`src/main/config.ts` | `viewMode` 缺省为网页；`lightChat = { enabled, channel }`，`channel` 为 `none / simulated / webpage`（默认 `simulated`；旧的 `simulate` 布尔值在归一化时迁移），旧配置行为不变 |
+| 账号展示方式 | `src/shared/types.ts`、`src/main/config.ts` | `viewMode` 缺省为网页；`lightChat = { enabled, channel }`，`channel` 为 `none / simulated`（默认 `simulated`；旧的 `simulate` 布尔值在归一化时迁移；已移除的 `webpage` 不再接受），旧配置行为不变 |
 | 模拟演练通道 | `src/main/chat/simulated.ts` | 纯本机内存假会话：不联网、不开窗、不碰凭据；流式文本、工具进度、历史窗口、账号隔离 |
-| 网页兼容通道（后续追加） | `src/main/chat/webpage.ts` | 真实账号但非轻量：后台隐藏窗口加载该账号完整 Muse 网页，DOM 观察消息与流式变化；详见 [验证记录](./MusePanel轻量聊天P1P2与真实账号验证记录.md) |
+| ~~网页兼容通道（后续追加又移除）~~ | 已删除 | 曾用后台隐藏窗口加载账号完整网页做真实收发；按用户决定放弃完整网页模式，已移除，不再作为聊天通道 |
 | 主进程会话管理器 | `src/main/chat/manager.ts` | `accountId` 串行队列、epoch 代次、历史核对、有进行中工作保留接收/空闲暂停、`unknown` 拒绝自动或隐式重发、清理与日志脱敏 |
 | 受限 IPC | `src/main/index.ts`、`src/preload/panel.ts` | 仅 5 个操作（snapshot/subscribe/send/sync/verify）+ 快照推送；校验发送者窗口与账号存在 |
 | 调度衔接 | `src/renderer/src/usePages.ts`、`AccountColumn.tsx` | 轻量聊天列不进网页挂载调度；「固定页面」只对网页生效；切回网页若页面有草稿/上传/生成中先探测并确认 |
@@ -27,7 +27,7 @@
 - 列头 ⚙ 菜单：「轻量聊天（模拟演练）」（网页模式下）/「打开完整网页」（聊天模式下），另有原有「工作 / 休眠 / 固定页面」。
 - 休眠优先于模式：休眠中的账号无论 `viewMode` 都不加载网页也不连接聊天。
 - 轻量聊天列不创建 `persist:muse-*` webview；切走时只暂停空闲订阅，有发送/回复进行中保留接收。
-- 试验通道选「关闭」而账号仍选「轻量聊天」时，列内明确显示未启用原因 +「打开完整网页 / 重试」，不伪造内容；选「网页兼容」时列内固定显示「网页兼容通道 · 后台加载该账号完整网页（非轻量）」。
+- 轻量通道选「关闭」而账号仍选「轻量聊天」时，列内明确显示未启用原因 +「重试」，不伪造内容；聊天列内不再提供跳转完整网页的按钮（完整网页只作为列模式手动切换，用于登录/审批/额度）。
 
 ## 验证命令与结果（本机 M1，已复跑）
 
@@ -39,7 +39,6 @@ node --test tests/pagePolicy.test.mjs tests/chatSession.test.mjs \
 node_modules/.bin/electron tests/pages.cjs                        # PASS（原网页测试无回归）
 node_modules/.bin/electron tests/chat.cjs                         # PASS（新增端到端，见下）
 node_modules/.bin/electron tests/chat8.cjs                        # PASS（八账号两组装，切组 20 次零账号网页）
-node_modules/.bin/electron tests/webpage.cjs                      # PASS（网页兼容通道：假页面端到端，流式增量/核对/释放）
 node_modules/.bin/electron tests/p2.cjs                           # PASS（状态总览、跨组搜索、跳转分组）
 ```
 
@@ -49,7 +48,7 @@ node_modules/.bin/electron tests/p2.cjs                           # PASS（状�
 3. 切到空组再切回：草稿按账号保留、不串号，聊天记录仍在。
 4. 列菜单切 a3 到完整网页生成 webview，再切回轻量聊天后卸载并恢复聊天列。
 5. 设置关闭轻量聊天总开关：全部账号回到完整网页（4 个 webview）；重新开启后回到 3 聊天列 + 1 网页。
-6. 试验通道选「关闭」：列内显示未启用原因与打开网页入口，不显示伪造消息；切回「模拟演练」后可再次连接。
+6. 轻量通道选「关闭」：列内显示未启用原因，不显示伪造消息；切回「模拟演练」后可再次连接。
 7. 组右键「本组打开完整网页」：有草稿的 a1 被跳过并在确认框说明原因，其余切网页；再「本组切到轻量聊天」全部切回聊天列，最终 0 个 webview。
 
 `tests/chat8.cjs`：8 个账号分两组全部轻量聊天，并发发送含中文消息，连续切组 20 次（含流式接收中），全程 0 个账号 webview、无残留进程，消息只进对应账号列。

@@ -4,12 +4,14 @@
 export type ViewMode = 'web' | 'chat'
 
 /**
- * 试验通道：
+ * 轻量聊天通道：
  * - none：不启用（列内明确显示不可用）
  * - simulated：本机模拟演练（不连接 Muse、不发真实消息）
- * - webpage：网页兼容通道（真实账号，后台加载该账号的完整 Muse 网页；非轻量）
+ *
+ * 完整网页（含隐藏/后台账号网页）不再作为聊天通道使用；真实轻量通道路由
+ * 尚无平台允许的独立接口，待验证后再接入实现（见 docs 里的验证记录）。
  */
-export type LightChatChannel = 'none' | 'simulated' | 'webpage'
+export type LightChatChannel = 'none' | 'simulated'
 
 export interface LightChatRules {
   /** 轻量聊天总开关。关闭后所有账号回到完整网页，原配置不变。 */
@@ -98,7 +100,7 @@ export interface ChatSnapshot {
   accountId: string
   /** 是否存在可用的会话通道 */
   available: boolean
-  transport: 'simulated' | 'web-compat' | 'none'
+  transport: 'simulated' | 'none'
   simulated: boolean
   /** 不可用时的原因（显示给用户，不静默失败） */
   reason?: string
@@ -112,8 +114,6 @@ export interface ChatSnapshot {
   /** 向上按需加载的更早消息（去重后） */
   older: Message[]
   hasMoreHistory: boolean
-  /** 网页兼容通道明确标注：占用一个后台账号网页（非轻量） */
-  warning?: string
   local: Send[]
   active: Work[]
   sends: Send[]
