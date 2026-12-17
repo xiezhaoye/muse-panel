@@ -32,6 +32,9 @@ Muse 网页聊天的数据面是私有的 Noise 网关。本机主进程现在�
    - `POST /fs/read` 需要额外 `offset` 字段（返回 422 `missing field offset`），当前未采用；`GET /fs/thumbnail/<path>` 返回 202（异步生成缩略图），暂未使用。
    - `variants.original` 的 `https://<vm>.metaaivm.com/media/raw/...` 在 M4 网络实测 DNS 无法解析（`ERR_NAME_NOT_RESOLVED`），只作为理论回退；Panel 以 `/fs/raw/` 为主路径。
    - `/api/session/fileserver-read?path=...` 返回 200 但此场景无正文数据，未采用。
+6. **大附件上传（`POST /fs/write`，参考实现协议，本机仅模拟验证未真实写入）**：
+   - 请求体 `{ path, data_base64, overwrite, append, create_parent }`，daemon 服务路由 `POST /fs/write`；上传路径形如 `workspace/user/files/<stem>_<idx>_<tag><ext>`，首块 `overwrite:true, append:false, create_parent:true`，后续块 `overwrite:false, append:true`（256KB 原始字节/块，base64 传输）；若带前导 `/` 的路径返回 400 则退回不带 `/` 的路径。
+   - `/chat/stream` items 使用 `{ type:'file_ref', mime_type, path:<workspace 相对路径>, filename }`（不内联 base64）。参考实现把 ≤2MB 图片内联、非图片一律 `file_ref`；Panel 为保持既有小附件已验证路径不变，仅在单个附件解码后 >8MB 时走分块上传 + `file_ref`。
 
 ## Muse Panel 内的实现
 

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { Account } from '../../../shared/types'
+import { ATTACHMENT_LIMITS } from '../../../shared/chat'
 import type { AttachmentInfo, ChatSnapshot } from '../../../shared/chat'
 import { getDraft, setDraft } from '../chatDraft'
 
@@ -816,8 +817,10 @@ export function ChatColumn({ account, visible, onSeen }: Props): React.JSX.Eleme
     if (!files?.length) return
     setActionError(null)
     for (const file of Array.from(files)) {
-      if (file.size > 8 * 1024 * 1024) {
-        setActionError(`「${file.name}」超过轻量模式 8MB 上限`)
+      if (file.size > ATTACHMENT_LIMITS.maxSingleBytes) {
+        setActionError(
+          `「${file.name}」超过单个附件上限 ${Math.round(ATTACHMENT_LIMITS.maxSingleBytes / 1024 / 1024)}MB`
+        )
         continue
       }
       try {
@@ -1207,7 +1210,7 @@ export function ChatColumn({ account, visible, onSeen }: Props): React.JSX.Eleme
             <div className="chat-compose-pill">
               <button
                 className="chat-plus"
-                title="添加图片或文件（单个 ≤8MB，最多 5 个）"
+                title={`添加图片或文件（单个 ≤${Math.round(ATTACHMENT_LIMITS.maxSingleBytes / 1024 / 1024)}MB，最多 ${ATTACHMENT_LIMITS.maxFiles} 个）`}
                 aria-label="添加附件"
                 onClick={() => fileRef.current?.click()}
               >

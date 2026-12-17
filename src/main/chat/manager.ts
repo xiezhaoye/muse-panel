@@ -4,7 +4,7 @@
 // 日志默认只记脱敏标识、耗时与事件类型，不记录正文或凭据。
 import type { Binding, ChatEvent, ChatTransport, HistoryQuery, Message, Payload, Send } from './model.ts'
 import type { AttachmentInfo, ChatSnapshot, LightChatChannel, PendingAttachmentInfo, PendingAttachmentInput } from '../../shared/chat.ts'
-import { unavailableSnapshot } from '../../shared/chat.ts'
+import { ATTACHMENT_LIMITS, unavailableSnapshot } from '../../shared/chat.ts'
 import { batchSnapshots } from './batch.ts'
 import { ChatSession } from './session.ts'
 import { SimulatedChatTransport } from './simulated.ts'
@@ -358,16 +358,20 @@ export class ChatManager {
     if (!entry) return Promise.resolve({ ok: false, error: '尚无可用轻量通信通道', snapshot: this.snapshot(accountId) })
     return this.enqueue(entry, async () => {
       const fail = (error: string) => ({ ok: false, error, snapshot: this.build(accountId, entry) })
-      if (entry.attachments.size >= 5) return fail('最多一次附加 5 个文件')
+      if (entry.attachments.size >= ATTACHMENT_LIMITS.maxFiles) return fail(`最多一次附加 ${ATTACHMENT_LIMITS.maxFiles} 个文件`)
       const name = String(input?.name ?? '').trim().slice(0, 200) || '附件'
       const mime = String(input?.mime ?? '').trim().slice(0, 120) || 'application/octet-stream'
       const size = Number(input?.size) || 0
       const data = typeof input?.dataBase64 === 'string' ? input.dataBase64 : ''
       if (!data) return fail('附件内容为空')
-      if (size > 8 * 1024 * 1024) return fail('轻量模式单个附件上限 8MB')
+      if (size > ATTACHMENT_LIMITS.maxSingleBytes) {
+        return fail(`单个附件上限 ${Math.round(ATTACHMENT_LIMITS.maxSingleBytes / 1024 / 1024)}MB`)
+      }
       let total = size
       for (const a of entry.attachments.values()) total += a.info.size
-      if (total > 20 * 1024 * 1024) return fail('轻量模式待发送附件总大小上限 20MB')
+      if (total > ATTACHMENT_LIMITS.maxTotalBytes) {
+        return fail(`待发送附件总大小上限 ${Math.round(ATTACHMENT_LIMITS.maxTotalBytes / 1024 / 1024)}MB`)
+      }
       const id = crypto.randomUUID()
       entry.attachments.set(id, { info: { id, name, mime, size }, input: { name, mime, size, dataBase64: data } })
       this.publishNow(entry)

@@ -3,7 +3,7 @@
 import { readFileSync, writeFileSync, mkdirSync, chmodSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { Binding, ChatEvent, ChatTransport, History, HistoryQuery, Message, Payload, Send, Work } from '../model.ts'
-import type { AttachmentInfo, PendingAttachmentInput } from '../../../shared/chat.ts'
+import { ATTACHMENT_LIMITS, type AttachmentInfo, type PendingAttachmentInput } from '../../../shared/chat.ts'
 import { GatewayClient, type GatewayFetch, type HttpRequestInit, type HttpResult } from './gateway.ts'
 import {
   attachmentsFrom,
@@ -48,6 +48,24 @@ function parseJson(text: string): Record<string, unknown> | null {
   } catch {
     return null
   }
+}
+
+const UPLOAD_CHUNK_BYTES = 256 * 1024
+
+function buildUploadRelPath(filename: string, idx: number): string {
+  const clean = (filename || 'file').trim()
+  const dot = clean.lastIndexOf('.')
+  const stem = dot > 0 ? clean.slice(0, dot) : clean
+  const extRaw = dot > 0 ? clean.slice(dot) : ''
+  let safeStem = ''
+  for (const ch of stem) {
+    safeStem += /[A-Za-z0-9._-]/.test(ch) ? ch : '_'
+    if (safeStem.length >= 48) break
+  }
+  if (!safeStem) safeStem = 'file'
+  const safeExt = extRaw.slice(0, 16).replace(/[^A-Za-z0-9.]/g, '')
+  const tag = crypto.randomUUID().replace(/-/g, '').slice(0, 6)
+  return `workspace/user/files/${safeStem}_${idx}_${tag}${safeExt}`
 }
 
 function mergeAttachmentList(existing: AttachmentInfo[] | undefined, list: AttachmentInfo[], limit = 8): AttachmentInfo[] {
@@ -1514,6 +1532,31 @@ export class LightweightChatTransport implements ChatTransport {
       throw new Error(checked.code)
     }
     if (st.verified.has(send.sendId) || st.pending.has(send.sendId)) throw new Error('INVALID_SEND')
+    const items: Array<Record<string, unknown>> = []
+    if (send.text) items.push({ type: 'text', text: send.text })
+    try {
+      let idx = 0
+      for (const att of attachments ?? []) {
+        const mime = att.mime || 'application/octet-stream'
+        const decodedLen = att.size || Math.floor((att.dataBase64.length * 3) / 4)
+        if (decodedLen > ATTACHMENT_LIMITS.inlineMaxBytes) {
+          const relPath = await this.uploadAttachmentFile(st, client, att, idx)
+          items.push({ type: 'file_ref', mime_type: mime, path: relPath, filename: att.name })
+        } else {
+          items.push({
+            type: mime.startsWith('image/') ? 'image' : 'file',
+            mime_type: mime,
+            data_base64: att.dataBase64,
+            filename: att.name
+          })
+        }
+        idx++
+      }
+    } catch (err) {
+      this.emit(st, { event: 'send.failed', sendId: send.sendId })
+      throw new Error(`ATTACHMENT_UPLOAD_FAILED:${err instanceof Error ? err.message : String(err)}`)
+    }
+    if (!items.length) items.push({ type: 'text', text: send.text })
     const baseline = new Set([...st.recs.values()].filter((r) => r.role === 'user').map((r) => r.messageId))
     this.emit(st, { event: 'send.observed', sendId: send.sendId })
     this.emit(st, { event: 'send.submitted', sendId: send.sendId })
@@ -1530,18 +1573,6 @@ export class LightweightChatTransport implements ChatTransport {
     }
     st.pending.set(send.sendId, pending)
     try {
-      const items: Array<Record<string, unknown>> = []
-      if (send.text) items.push({ type: 'text', text: send.text })
-      for (const att of attachments ?? []) {
-        const mime = att.mime || 'application/octet-stream'
-        items.push({
-          type: mime.startsWith('image/') ? 'image' : 'file',
-          mime_type: mime,
-          data_base64: att.dataBase64,
-          filename: att.name
-        })
-      }
-      if (!items.length) items.push({ type: 'text', text: send.text })
       const res = await client.http({
         verb: 'POST',
         path: '/chat/stream',
@@ -1573,6 +1604,61 @@ export class LightweightChatTransport implements ChatTransport {
       this.markSendUnknown(st, send.sendId)
       throw err instanceof Error ? err : new Error(String(err))
     }
+  }
+
+  /** 大附件分块上传：POST /fs/write（256KB/块，首块 overwrite+create_parent，其余 append） */
+  private async uploadAttachmentFile(
+    st: State,
+    client: GatewayLike,
+    att: PendingAttachmentInput,
+    idx: number
+  ): Promise<string> {
+    const rel = buildUploadRelPath(att.name, idx)
+    const raw = Buffer.from(att.dataBase64, 'base64')
+    if (!raw.length) {
+      const res = await client.http({
+        verb: 'POST',
+        path: '/fs/write',
+        body: { path: `/${rel}`, data_base64: '', overwrite: true, append: false, create_parent: true },
+        timeoutMs: 20_000
+      })
+      if (res.status < 200 || res.status >= 300) throw new Error(`FS_WRITE_HTTP_${res.status}`)
+      return rel
+    }
+    let writePath = `/${rel}`
+    let chunkIndex = 0
+    for (let off = 0; off < raw.length; off += UPLOAD_CHUNK_BYTES, chunkIndex++) {
+      const chunk = raw.subarray(off, Math.min(off + UPLOAD_CHUNK_BYTES, raw.length))
+      const dataB64 = chunk.toString('base64')
+      const makeBody = (path: string, first: boolean): Record<string, unknown> => ({
+        path,
+        data_base64: dataB64,
+        overwrite: first,
+        append: !first,
+        create_parent: first
+      })
+      let res = await client.http({
+        verb: 'POST',
+        path: '/fs/write',
+        body: makeBody(writePath, chunkIndex === 0),
+        timeoutMs: 30_000
+      })
+      if (res.status === 400 && chunkIndex === 0 && writePath !== rel) {
+        const retry = await client.http({
+          verb: 'POST',
+          path: '/fs/write',
+          body: makeBody(rel, true),
+          timeoutMs: 30_000
+        })
+        if (retry.status >= 200 && retry.status < 300) writePath = rel
+        res = retry
+      }
+      if (res.status < 200 || res.status >= 300) {
+        this.log(st.accountId, 'attachment-upload-failed', { status: res.status, chunk: chunkIndex })
+        throw new Error(`FS_WRITE_HTTP_${res.status}`)
+      }
+    }
+    return writePath.startsWith('/') ? writePath.slice(1) : writePath
   }
 
   private async fetchUrlResource(

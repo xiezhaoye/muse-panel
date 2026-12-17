@@ -50,6 +50,9 @@ export class MockGatewayHub {
     this.httpHandlers = new Map() // accountId -> async (init, client) => HttpResult-like | undefined
     this.resourceFiles = new Map() // workspace 相对路径 -> { data, mime }
     this.resourceRequests = []
+    this.fsWriteRequests = []
+    this.fsWriteHandler = null
+    this.uploadedFiles = new Map() // path -> Buffer
     this.streamRequests = []
     this.historyRequests = []
     this.connects = 0
@@ -249,6 +252,21 @@ export class MockGatewayClient {
       const file = this.hub.resourceFiles.get(rel)
       if (file) return httpBytes(file.data, file.mime)
       return httpJson({ ok: false, error: 'not_found' }, 404)
+    }
+    if (path === '/fs/write') {
+      this.hub.fsWriteRequests.push({ accountId: this.accountId, body: init.body })
+      const handler = this.hub.fsWriteHandler
+      const handled = handler ? await handler(init, this) : undefined
+      if (handled) return handled
+      const body = init.body || {}
+      const p = String(body.path || '')
+      const chunk = Buffer.from(String(body.data_base64 || ''), 'base64')
+      if (body.overwrite) this.hub.uploadedFiles.set(p, chunk)
+      else if (body.append) {
+        const prev = this.hub.uploadedFiles.get(p) || Buffer.alloc(0)
+        this.hub.uploadedFiles.set(p, Buffer.concat([prev, chunk]))
+      } else this.hub.uploadedFiles.set(p, chunk)
+      return httpJson({ ok: true, bytes: chunk.length })
     }
     if (path === '/chat/stream') {
       this.hub.streamRequests.push({ accountId: this.accountId, init, body: init.body, nodeId: init.body?.node_id })

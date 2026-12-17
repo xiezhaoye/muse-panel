@@ -81,6 +81,14 @@ export type Send = Binding & {
   messageId?: string
 }
 
+/** 附件限制：单个/总计上限与内联 base64 阈值（超过内联阈值时主进程走 /fs/write 分块上传 + file_ref） */
+export const ATTACHMENT_LIMITS = {
+  maxFiles: 5,
+  maxSingleBytes: 25 * 1024 * 1024,
+  maxTotalBytes: 50 * 1024 * 1024,
+  inlineMaxBytes: 8 * 1024 * 1024
+} as const
+
 /** 渲染层选择并交给主进程的待发送附件（主进程内存暂存，不写盘） */
 export type PendingAttachmentInput = {
   name: string

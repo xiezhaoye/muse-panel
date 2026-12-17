@@ -966,3 +966,96 @@ test('历史 delta.presentation：同步时也提取附件并注册资源引用'
   manager.dispose()
   transport.dispose()
 })
+
+test('大附件：超过 8MB 走 /fs/write 分块上传并以 file_ref 发送（不内联 base64）', async () => {
+  const { hub, transport, manager } = setup()
+  await manager.setVisible('bob', true)
+  await wait(10)
+  const raw = Buffer.alloc(600 * 1024 + 123, 0x61)
+  const added = await manager.addAttachment('bob', {
+    name: '大文件 报告.pdf',
+    mime: 'application/pdf',
+    size: 9 * 1024 * 1024,
+    dataBase64: raw.toString('base64')
+  })
+  assert.equal(added.ok, true)
+  const r = await manager.send('bob', '看大附件')
+  assert.equal(r.ok, true)
+  const chunkCount = Math.ceil(raw.length / (256 * 1024))
+  assert.equal(hub.fsWriteRequests.length, chunkCount)
+  const writes = hub.fsWriteRequests
+  assert.equal(writes[0].body.overwrite, true)
+  assert.equal(writes[0].body.append, false)
+  assert.equal(writes[0].body.create_parent, true)
+  assert.equal(writes[1].body.overwrite, false)
+  assert.equal(writes[1].body.append, true)
+  const writePath = writes[0].body.path
+  assert.match(writePath, /^\/workspace\/user\/files\//)
+  const stored = hub.uploadedFiles.get(writePath)
+  assert.deepEqual([...stored], [...raw])
+  const streamBody = hub.streamRequests.at(-1).body
+  assert.deepEqual(streamBody.items[0], { type: 'text', text: '看大附件' })
+  assert.equal(streamBody.items[1].type, 'file_ref')
+  assert.equal(streamBody.items[1].mime_type, 'application/pdf')
+  assert.equal(streamBody.items[1].filename, '大文件 报告.pdf')
+  assert.ok(!String(streamBody.items[1].path).startsWith('/'), 'file_ref path 应为 workspace 相对路径')
+  assert.equal(streamBody.items[1].data_base64, undefined)
+  manager.dispose()
+  transport.dispose()
+})
+
+test('大附件上传失败：标记 failed-before-submit，不调用 /chat/stream', async () => {
+  const { hub, transport, manager } = setup()
+  await manager.setVisible('bob', true)
+  await wait(10)
+  hub.fsWriteHandler = async () => httpJson({ error: 'boom' }, 500)
+  const raw = Buffer.alloc(300 * 1024, 1)
+  const added = await manager.addAttachment('bob', {
+    name: '失败.pdf',
+    mime: 'application/pdf',
+    size: 9 * 1024 * 1024,
+    dataBase64: raw.toString('base64')
+  })
+  assert.equal(added.ok, true)
+  const r = await manager.send('bob', '这条不发送')
+  assert.equal(r.ok, false)
+  assert.match(r.error || '', /ATTACHMENT_UPLOAD_FAILED|发送失败/)
+  assert.equal(hub.streamRequests.length, 0, '上传失败不应提交 chat/stream')
+  const s = manager.snapshot('bob').sends.at(-1)
+  assert.equal(s.phase, 'failed-before-submit')
+  manager.dispose()
+  transport.dispose()
+})
+
+test('附件限制：单个 25MB / 总计 50MB / 最多 5 个', async () => {
+  const { transport, manager } = setup()
+  await manager.setVisible('bob', true)
+  await wait(10)
+  const tooBig = await manager.addAttachment('bob', {
+    name: 'x.bin',
+    mime: 'application/octet-stream',
+    size: 26 * 1024 * 1024,
+    dataBase64: 'aGVsbG8='
+  })
+  assert.equal(tooBig.ok, false)
+  assert.match(tooBig.error || '', /25MB/)
+  for (let i = 0; i < 2; i++) {
+    const ok = await manager.addAttachment('bob', {
+      name: `p${i}.bin`,
+      mime: 'application/octet-stream',
+      size: 20 * 1024 * 1024,
+      dataBase64: 'aGVsbG8='
+    })
+    assert.equal(ok.ok, true)
+  }
+  const overTotal = await manager.addAttachment('bob', {
+    name: 'p2.bin',
+    mime: 'application/octet-stream',
+    size: 20 * 1024 * 1024,
+    dataBase64: 'aGVsbG8='
+  })
+  assert.equal(overTotal.ok, false)
+  assert.match(overTotal.error || '', /50MB/)
+  manager.dispose()
+  transport.dispose()
+})
