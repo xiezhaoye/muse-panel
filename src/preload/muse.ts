@@ -42,6 +42,15 @@ function visible(el: Element | null): boolean {
   return r.width > 0 && r.height > 0
 }
 
+// 有些上传控件选完文件就会清空 input。保留一段保护期，同时检查页面上的进度和附件。
+let uploadUntil = 0
+function protectUpload(): void { uploadUntil = Date.now() + 120000 }
+document.addEventListener('change', e => {
+  if (e.target instanceof HTMLInputElement && e.target.files?.length) protectUpload()
+}, true)
+document.addEventListener('drop', e => { if (e.dataTransfer?.files.length) protectUpload() }, true)
+document.addEventListener('paste', e => { if (e.clipboardData?.files.length) protectUpload() }, true)
+
 function scrape(): AccountStatus {
   const r = rules!
   const input = $<HTMLTextAreaElement>(r.chat.input)
@@ -88,7 +97,10 @@ function scrape(): AccountStatus {
     path: location.pathname,
     lastActivity,
     lastAssistant: lastText ? lastText.slice(-120) : null,
-    draft: !!input?.value.trim(),
+    uploading: Date.now() < uploadUntil || !!$('progress, [role="progressbar"], [aria-label*="移除附件"], [aria-label*="Remove attachment" i]') ||
+      Array.from(document.querySelectorAll<HTMLInputElement>('input[type=file]')).some(el => !!el.files?.length),
+    draft: !!input?.value || Array.from(document.querySelectorAll('textarea, [contenteditable=true]')).some(el =>
+      el instanceof HTMLTextAreaElement ? !!el.value : !!el.textContent?.trim()),
   }
 }
 
@@ -174,6 +186,9 @@ document.addEventListener(
   true
 )
 ipcRenderer.on('muse:inject', (_e, job) => void inject(job))
+ipcRenderer.on('muse:probe', (_event, token: number) => {
+  if (rules && document.body) ipcRenderer.sendToHost('muse:checked', token, scrape())
+})
 ipcRenderer.on('muse:report', () => report(true))
 
 // 轮询频率跟着可见性走：当前组 3 秒一次；不在当前组（整列 display:none）20 秒一次。

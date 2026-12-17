@@ -7,16 +7,12 @@ export interface WebviewEl extends HTMLElement {
   loadURL(url: string): Promise<void>
   reload(): void
   getWebContentsId(): number
-  capturePage(): Promise<{
-    isEmpty(): boolean
-    resize(opts: { width?: number; height?: number; quality?: string }): { toDataURL(): string }
-    toDataURL(): string
-  }>
 }
 
 interface Entry {
   el: WebviewEl
   ready: boolean
+  probe?: { token: number; finish: (s: AccountStatus | null) => void }
   status: AccountStatus | null
 }
 
@@ -31,7 +27,11 @@ export const registry = {
     entries.set(id, { el, ready: false, status: null })
   },
   unregister(id: string, el: WebviewEl): void {
-    if (entries.get(id)?.el === el) entries.delete(id)
+    const e = entries.get(id)
+    if (e?.el === el) {
+      e.probe?.finish(null)
+      entries.delete(id)
+    }
   },
   get(id: string): Entry | undefined {
     return entries.get(id)
@@ -44,7 +44,35 @@ export const registry = {
   },
   setReady(id: string, ready: boolean): void {
     const e = entries.get(id)
-    if (e) e.ready = ready
+    if (!e) return
+    e.ready = ready
+    if (!ready) {
+      e.status = null
+      e.probe?.finish(null)
+    }
+  },
+  // 回收前向同一页面请求实时状态，导航、无响应或页面已替换时放弃回收。
+  probe(id: string): Promise<AccountStatus | null> {
+    const e = entries.get(id)
+    if (!e?.ready || e.probe) return Promise.resolve(null)
+    const token = ++seq
+    return new Promise(resolve => {
+      const timer = setTimeout(() => finish(null), 1500)
+      const finish = (s: AccountStatus | null): void => {
+        clearTimeout(timer)
+        delete e.probe
+        resolve(s)
+      }
+      e.probe = { token, finish }
+      try { e.el.send('muse:probe', token) } catch { finish(null) }
+    })
+  },
+  checked(id: string, el: WebviewEl, token: number, s: AccountStatus): void {
+    const e = entries.get(id)
+    if (e?.el === el && e.probe?.token === token) {
+      this.setStatus(id, s)
+      e.probe.finish(s)
+    }
   },
   setStatus(id: string, s: AccountStatus): void {
     const e = entries.get(id)

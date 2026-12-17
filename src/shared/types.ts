@@ -16,6 +16,7 @@ export interface Account {
   id: string
   name: string
   remark: string
+  pinned?: boolean // 在轻量面板中也保留已打开的页面
   sleeping?: boolean // 手动休眠：不创建 webview
   usage: Usage
   manualUsage: string // 手填兜底
@@ -64,7 +65,9 @@ export interface Rules {
   perf: {
     pauseLoopingVideos: boolean // 头像等循环播放的装饰视频，四路同时解码很耗 GPU
     hibernateAfterMin: number // 离开某个组多少分钟后卸载该组的页面以释放内存；0 = 从不（全部常驻）
-    warmPoolSize: number // 后台最多同时保留几个非当前组的页面（最近用过的优先）；0 = 不限
+    memoryMode: number // 0 极致省内存，1 智能均衡，2 极速切换，3 轻量面板
+    budgetMB: number // 工作集软上限，0 关闭
+    warmPoolSize: number // -1 不保留，0 不限（兼容旧配置）
   }
 }
 
@@ -81,6 +84,7 @@ export interface AppConfig {
 export interface AccountStatus {
   connected: boolean | null
   busy: boolean
+  uploading: boolean
   draft: boolean // 输入框里有用户没发出的文字
   loggedIn: boolean | null
   path: string
@@ -113,7 +117,7 @@ export const DEFAULT_RULES: Rules = {
     generalTabText: '通用',
     intervalMin: 60
   },
-  perf: { pauseLoopingVideos: true, hibernateAfterMin: 10, warmPoolSize: 3 },
+  perf: { pauseLoopingVideos: true, hibernateAfterMin: 10, memoryMode: 0, budgetMB: 0, warmPoolSize: -1 },
   layout: [
     { selector: '[data-testid="app-download-dock-mark"]', action: 'hide', note: '下载 Muse 应用' },
     { selector: '[data-testid="hatch-invite-friends-button"]', action: 'hide', note: '邀请' },
