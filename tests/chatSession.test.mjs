@@ -249,3 +249,20 @@ test('重绑前创建的发送请求不能在新连接提交', async () => {
   await assert.rejects(mock.send(next, draft), /INVALID_SEND/)
   assert.equal(mock.submissions, 0)
 })
+
+test('仅点击前失败可手动重发（新 sendId），未知投递拒绝重发', async () => {
+  const { s, mock, b } = await open()
+  mock.failure = 'before'
+  const first = s.observe('重发测试')
+  await mock.send(b, first)
+  assert.equal(s.sends[0].phase, 'failed-before-submit')
+  const second = s.retry(first.sendId)
+  assert.notEqual(second.sendId, first.sendId)
+  assert.equal(second.text, '重发测试')
+  assert.equal(s.sends.length, 1)
+  mock.failure = 'disconnect'
+  await mock.send(b, second)
+  assert.equal(s.sends[0].phase, 'unknown')
+  assert.throws(() => s.retry(second.sendId), /NOT_RETRYABLE/)
+  assert.throws(() => s.retry('not-exist'), /NOT_RETRYABLE/)
+})

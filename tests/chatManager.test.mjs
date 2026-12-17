@@ -1,0 +1,124 @@
+// 主进程轻量聊天会话管理器：模拟演练通道下的单列接入行为
+// node --test tests/chatManager.test.mjs
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { ChatManager } from '../src/main/chat/manager.ts'
+
+const wait = (ms) => new Promise((r) => setTimeout(r, ms))
+
+function setup(opts = {}) {
+  let simulate = opts.simulate ?? true
+  const pushed = []
+  const manager = new ChatManager({
+    simulate: () => simulate,
+    onSnapshot: (id, snap) => pushed.push([id, snap])
+  })
+  return { manager, pushed, setSimulate: (v) => (simulate = v) }
+}
+
+test('关闭模拟通道：明确不可用并说明原因，不产生会话', async () => {
+  const { manager } = setup({ simulate: false })
+  const snap = manager.snapshot('a1')
+  assert.equal(snap.available, false)
+  assert.equal(snap.transport, 'none')
+  assert.match(snap.reason, /尚无已验证的轻量通信通道/)
+  const r = await manager.send('a1', '你好')
+  assert.equal(r.ok, false)
+  assert.equal(r.snapshot.available, false)
+  assert.equal((await manager.setVisible('a1', true)).available, false)
+  manager.dispose()
+})
+
+test('订阅单账号：模拟会话带明确标记，其他账号不受影响', async () => {
+  const { manager } = setup()
+  const a = await manager.setVisible('a1', true)
+  const b = await manager.setVisible('b1', true)
+  assert.equal(a.available, true)
+  assert.equal(a.simulated, true)
+  assert.equal(a.transport, 'simulated')
+  assert.equal(a.connection, 'online')
+  assert.equal(a.messages.length, 1)
+  assert.match(a.messages[0].text, /模拟演练会话/)
+  assert.match(a.messages[0].text, /没有连接任何 Muse 账号/)
+  assert.equal(b.messages.length, 1)
+  assert.notEqual(a.messages[0].messageId, b.messages[0].messageId)
+  manager.dispose()
+})
+
+test('发送后流式回复只进入本账号，未核验前不重复提交', async () => {
+  const { manager } = setup()
+  await manager.setVisible('a1', true)
+  await manager.setVisible('b1', true)
+  const r = await manager.send('a1', '第一行\n```js\nconst a = 1\n```')
+  assert.equal(r.ok, true)
+  const b1 = manager.snapshot('b1')
+  assert.equal(b1.messages.length, 1, '别的账号不应出现这条消息')
+  // 助手占位消息一出现就处于「进行中」
+  assert.equal(r.snapshot.messages.length, 3)
+  assert.equal(r.snapshot.messages.at(-1).ended, false)
+  assert.equal(r.snapshot.sends[0].phase, 'verified')
+  assert.equal(r.snapshot.local.length, 0)
+
+  await wait(1300)
+  const done = manager.snapshot('a1')
+  const last = done.messages.at(-1)
+  assert.equal(last.role, 'assistant')
+  assert.equal(last.ended, true)
+  assert.match(last.text, /模拟演练回复/)
+  assert.ok(last.text.includes('```js'), '中文、换行与代码块文本原样保留')
+  const turn = Object.values(done.turns).at(-1)
+  assert.equal(turn, '本轮回复结束')
+  assert.equal(done.sends.length, 1)
+  assert.equal(done.sends[0].phase, 'verified')
+  assert.equal(manager.snapshot('b1').messages.length, 1)
+  manager.dispose()
+})
+
+test('流式中切走保留接收，空闲后暂停，回来后递增代次并核对历史', async () => {
+  const { manager } = setup()
+  const first = await manager.setVisible('a1', true)
+  await manager.send('a1', '流式中的消息')
+  // 有进行中的回复：切走只隐藏，不断开接收
+  const hidden = await manager.setVisible('a1', false)
+  assert.equal(hidden.available, true)
+  await wait(1300)
+  assert.match(manager.snapshot('a1').messages.at(-1).text, /模拟演练回复/)
+
+  // 空闲后再次隐藏：暂停订阅，保留会话
+  await manager.setVisible('a1', false)
+  // 恢复：重新绑定递增代次，先按锚点核对历史，不重不漏
+  const resumed = await manager.setVisible('a1', true)
+  assert.equal(resumed.epoch, first.epoch + 1)
+  assert.equal(resumed.connection, 'online')
+  assert.equal(resumed.messages.length, 3)
+  const ids = resumed.messages.map((m) => m.messageId)
+  assert.equal(new Set(ids).size, 3)
+  assert.equal(resumed.sends.length, 1)
+  assert.equal(resumed.sends[0].phase, 'verified')
+  manager.dispose()
+})
+
+test('空消息与超长消息被拒绝，不产生发送记录', async () => {
+  const { manager } = setup()
+  await manager.setVisible('a1', true)
+  const empty = await manager.send('a1', '   \n  ')
+  assert.equal(empty.ok, false)
+  assert.equal(manager.snapshot('a1').sends.length, 0)
+  const tooLong = await manager.send('a1', 'x'.repeat(8001))
+  assert.equal(tooLong.ok, false)
+  assert.equal(manager.snapshot('a1').sends.length, 0)
+  manager.dispose()
+})
+
+test('清理：切回网页/删除账号关闭通道，关闭总开关清空全部会话', async () => {
+  const { manager, setSimulate } = setup()
+  await manager.setVisible('a1', true)
+  await manager.setVisible('b1', true)
+  manager.prune(new Set(['a1']))
+  assert.equal(manager.snapshot('b1').available, false)
+  assert.equal(manager.snapshot('a1').available, true)
+  setSimulate(false)
+  manager.prune(new Set(['a1']))
+  assert.equal(manager.snapshot('a1').available, false)
+  manager.dispose()
+})

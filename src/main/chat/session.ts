@@ -84,6 +84,14 @@ export class ChatSession {
     return { ...send }
   }
 
+  /** 只有点击前已确认未提交（failed-before-submit）的发送允许手动重发：移除旧记录，生成新的 sendId。 */
+  retry(sendId: string): Send {
+    const old = this.sends.find(s => s.sendId === sendId)
+    if (!old || old.phase !== 'failed-before-submit' || !old.text) throw new Error('NOT_RETRYABLE')
+    this.sends = this.sends.filter(s => s.sendId !== sendId)
+    return this.observe(old.text)
+  }
+
   private interrupt() {
     for (const s of this.sends) {
       // 只有明确的点击前失败才允许直接重试。进程退出可能恰好丢失提交事件。

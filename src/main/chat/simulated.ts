@@ -1,0 +1,258 @@
+// 模拟演练通道：纯本机内存里的假会话，不联网、不开窗口、不读写任何账号凭据。
+// 仅在用户显式把某列切到「轻量聊天」且设置里开启「模拟演练通道」时由主进程会话管理器使用，
+// 列内明确标注「模拟演练」。它不是真实轻量通信的证据，也不得用于验收真实收发。
+import type { Binding, ChatEvent, ChatTransport, History, HistoryQuery, Message, Payload, Send, Work } from './model.ts'
+import { AccountQueue } from './queue.ts'
+
+interface Channel {
+  binding: Binding
+  seq: number
+  listeners: Set<(event: ChatEvent) => void>
+  online: boolean
+  active: Work[]
+  endedTurns: string[]
+}
+
+const MAX_HISTORY = 60
+const WINDOW = 30
+
+export class SimulatedChatTransport implements ChatTransport {
+  readonly kind = 'simulated' as const
+  private queue = new AccountQueue()
+  private channels = new Map<string, Channel>()
+  private histories = new Map<string, Message[]>()
+  private attempted = new Set<string>()
+  private timers = new Set<ReturnType<typeof setTimeout>>()
+  private turnSeq = 0
+  private msgSeq = 0
+  private clock = 0
+
+  private tick(): number {
+    this.clock = Math.max(Date.now(), this.clock + 1)
+    return this.clock
+  }
+
+  private schedule(c: Channel, ms: number, fn: () => void): void {
+    const timer = setTimeout(() => {
+      this.timers.delete(timer)
+      const current = this.channels.get(c.binding.accountId)
+      if (current !== c || current.binding.epoch !== c.binding.epoch) return
+      try {
+        fn()
+      } catch {
+        // 模拟通道里不应因界面卸载等原因抛出未处理异常
+      }
+    }, ms)
+    this.timers.add(timer)
+  }
+
+  bind(accountId: string): Promise<Binding & { userId: string }> {
+    return this.queue.run(accountId, async () => {
+      const old = this.channels.get(accountId)
+      old?.listeners.clear()
+      const epoch = (old?.binding.epoch ?? 0) + 1
+      const binding: Binding = { accountId, conversationId: 'main', epoch }
+      this.channels.set(accountId, { binding, seq: 0, listeners: new Set(), online: true, active: [], endedTurns: [] })
+      if (!this.histories.has(accountId)) {
+        this.histories.set(accountId, [
+          {
+            messageId: `sim-${accountId}-seed`,
+            revision: 1,
+            at: this.tick(),
+            role: 'assistant',
+            text:
+              `这是「${accountId}」的模拟演练会话（非真实账号数据）。\n` +
+              '没有连接任何 Muse 账号，也不会向 muse.ai 发送消息。\n' +
+              '真实消息请用列头菜单里的「打开完整网页」处理。',
+            ended: true
+          }
+        ])
+      }
+      return { ...binding, userId: `sim:${accountId}` }
+    })
+  }
+
+  private channel(b: Binding): Channel {
+    const c = this.channels.get(b.accountId)
+    if (!c || c.binding.epoch !== b.epoch || c.binding.conversationId !== b.conversationId) throw new Error('STALE_BINDING')
+    return c
+  }
+
+  subscribe(b: Binding, receive: (event: ChatEvent) => void): () => void {
+    const c = this.channel(b)
+    c.listeners.add(receive)
+    if (c.seq === 0) {
+      const e: ChatEvent = { ...c.binding, seq: ++c.seq, event: 'connection.changed', state: 'online' }
+      for (const fn of c.listeners) fn(e)
+    }
+    return () => {
+      c.listeners.delete(receive)
+    }
+  }
+
+  local(b: Binding, payload: Payload): ChatEvent {
+    const c = this.channel(b)
+    return { ...payload, ...c.binding, seq: ++c.seq }
+  }
+
+  private emit(b: Binding, payload: Payload): void {
+    const c = this.channel(b)
+    const e: ChatEvent = { ...payload, ...c.binding, seq: ++c.seq }
+    this.applyToHistory(c, payload)
+    for (const fn of c.listeners) fn(e)
+  }
+
+  private applyToHistory(c: Channel, p: Payload): void {
+    const rows = this.histories.get(c.binding.accountId) ?? []
+    const find = (id: string): Message | undefined => rows.find(m => m.messageId === id)
+    if (p.event === 'connection.changed') c.online = p.state === 'online'
+    else if (p.event === 'message.start') {
+      const row: Message = {
+        messageId: p.messageId,
+        revision: p.revision,
+        at: p.at,
+        role: p.role,
+        text: p.text,
+        ended: p.ended,
+        turnId: p.turnId,
+        parentId: p.parentId,
+        executionId: p.executionId,
+        userMessageId: p.userMessageId,
+        sendId: p.sendId
+      }
+      const existing = find(row.messageId)
+      if (existing) Object.assign(existing, row)
+      else rows.push({ ...row })
+    } else if (p.event === 'text.append' || p.event === 'text.replace' || p.event === 'message.end') {
+      const m = find(p.messageId)
+      if (m) {
+        if (p.event === 'text.append') m.text += p.text
+        else if (p.event === 'text.replace') m.text = p.text.startsWith(m.text) ? m.text + p.text.slice(m.text.length) : p.text
+        else m.ended = true
+        m.revision = p.revision
+      }
+    } else if (p.event === 'tool.changed') {
+      c.active = c.active.filter(w => w.turnId !== p.turnId || w.workId !== p.workId)
+      if (p.running) c.active.push({ turnId: p.turnId, workId: p.workId, kind: p.kind })
+    } else if (p.event === 'approval.required') {
+      c.active = c.active.filter(w => w.turnId !== p.turnId || w.workId !== p.workId)
+      c.active.push({ turnId: p.turnId, workId: p.workId, kind: 'approval' })
+    } else if (p.event === 'turn.end') {
+      if (!c.endedTurns.includes(p.turnId)) c.endedTurns.push(p.turnId)
+      c.endedTurns = c.endedTurns.slice(-30)
+    }
+    if (rows.length > MAX_HISTORY) rows.splice(0, rows.length - MAX_HISTORY)
+    this.histories.set(c.binding.accountId, rows)
+  }
+
+  readHistory(b: Binding, query: HistoryQuery): Promise<History> {
+    const c = this.channel(b)
+    const rows = this.histories.get(b.accountId) ?? []
+    const end = query.before ? rows.findIndex(m => m.messageId === query.before) : rows.length
+    if (end < 0) return Promise.reject(new Error('MISSING_CURSOR'))
+    const anchor = query.anchor ? rows.findIndex(m => m.messageId === query.anchor) : -1
+    const start = Math.max(0, end - WINDOW)
+    return Promise.resolve({
+      anchor: query.anchor,
+      messages: rows.slice(anchor >= 0 ? Math.min(start, anchor) : start, end).map(m => ({ ...m })),
+      active: c.active.map(w => ({ ...w })),
+      endedTurns: [...c.endedTurns]
+    })
+  }
+
+  send(b: Binding, send: Send): Promise<string> {
+    return this.queue.run(b.accountId, async () => {
+      const c = this.channel(b)
+      const key = `${b.accountId}:${send.sendId}`
+      if (
+        send.accountId !== b.accountId ||
+        send.conversationId !== b.conversationId ||
+        send.epoch !== b.epoch ||
+        send.phase !== 'observed' ||
+        this.attempted.has(key)
+      ) {
+        throw new Error('INVALID_SEND')
+      }
+      this.attempted.add(key)
+      this.emit(b, { event: 'send.observed', sendId: send.sendId })
+      this.emit(b, { event: 'send.submitted', sendId: send.sendId })
+
+      const turnId = `t-sim-${++this.turnSeq}`
+      const userId = `sim-u-${++this.msgSeq}`
+      const replyId = `sim-a-${++this.msgSeq}`
+      const now = this.tick()
+      this.emit(b, {
+        event: 'message.start',
+        messageId: userId,
+        revision: 1,
+        at: now,
+        role: 'user',
+        text: send.text,
+        ended: true,
+        turnId,
+        sendId: send.sendId
+      })
+      this.emit(b, { event: 'send.verified', sendId: send.sendId, messageId: userId })
+
+      const quote = send.text.length > 80 ? send.text.slice(0, 80) + '…' : send.text
+      const chunks = [
+        '（模拟演练回复，非真实模型输出）\n已收到你的消息：\n',
+        quote,
+        '\n\n这条回复只存在于本机模拟通道，没有发给 Muse。'
+      ]
+      const workId = `w-sim-${this.msgSeq}`
+
+      // 立即创建空的助手占位消息，让「生成中」状态在提交后就成立
+      this.emit(b, {
+        event: 'message.start',
+        messageId: replyId,
+        revision: 1,
+        at: this.tick(),
+        role: 'assistant',
+        text: '',
+        ended: false,
+        turnId
+      })
+      this.schedule(c, 300, () => {
+        this.emit(b, { event: 'tool.changed', turnId, workId, kind: 'tool', running: true })
+        this.emit(b, { event: 'text.append', messageId: replyId, revision: 2, turnId, text: chunks[0] })
+      })
+      this.schedule(c, 550, () => {
+        this.emit(b, { event: 'text.append', messageId: replyId, revision: 3, turnId, text: chunks[1] })
+      })
+      this.schedule(c, 800, () => {
+        this.emit(b, { event: 'text.append', messageId: replyId, revision: 4, turnId, text: chunks[2] })
+      })
+      this.schedule(c, 1050, () => {
+        this.emit(b, { event: 'tool.changed', turnId, workId, kind: 'tool', running: false })
+        this.emit(b, { event: 'message.end', messageId: replyId, revision: 5, turnId })
+        this.emit(b, { event: 'turn.end', turnId })
+      })
+      return send.sendId
+    })
+  }
+
+  verify(b: Binding, sendId: string): Promise<string | undefined> {
+    this.channel(b)
+    const rows = this.histories.get(b.accountId) ?? []
+    const matches = rows.filter(m => m.role === 'user' && m.sendId === sendId)
+    return Promise.resolve(matches.length === 1 ? matches[0].messageId : undefined)
+  }
+
+  remove(accountId: string): void {
+    const c = this.channels.get(accountId)
+    if (c) c.listeners.clear()
+    this.channels.delete(accountId)
+    this.histories.delete(accountId)
+    for (const key of [...this.attempted]) if (key.startsWith(accountId + ':')) this.attempted.delete(key)
+  }
+
+  dispose(): void {
+    for (const t of this.timers) clearTimeout(t)
+    this.timers.clear()
+    for (const c of this.channels.values()) c.listeners.clear()
+    this.channels.clear()
+    this.histories.clear()
+    this.attempted.clear()
+  }
+}

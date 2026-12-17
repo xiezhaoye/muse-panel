@@ -22,6 +22,8 @@ import {
   updateConfig
 } from './config'
 import { appendUsageLog, initUsageQueue, refreshUsage, saveUsage, usageQueueState } from './usage'
+import { ChatManager } from './chat/manager'
+import { effectiveViewMode } from '../shared/chat'
 import { checkForUpdates, initUpdater, installUpdate, pendingUpdateVersion } from './updater'
 import type { AppConfig } from '../shared/types'
 import { usageScrapeScript, type UsageReadResult, type UsageStructured } from '../shared/usage-read'
@@ -36,6 +38,8 @@ if (process.env.MUSE_PANEL_USER_DATA) app.setPath('userData', process.env.MUSE_P
 const ALLOWED_POPUP_HOSTS = /(^|\.)(muse\.ai|meta\.com|facebook\.com|metaaivm\.com|accountscenter\.meta\.com)$/i
 
 let win: BrowserWindow | null = null
+// 轻量聊天（P0-B）：主进程会话管理器，渲染层只通过受限 IPC 交互
+let chat: ChatManager | null = null
 
 function musePreloadPath(): string {
   return join(__dirname, '../preload/muse.js')
@@ -300,9 +304,26 @@ function registerIpc(): void {
   })
   ipcMain.handle('diag:metrics', () => collectMetrics())
   ipcMain.handle('account:clearData', async (_e, id: string) => {
+    chat?.remove(id)
     await session.fromPartition(`persist:muse-${id}`).clearStorageData()
     return true
   })
+  // 轻量聊天：只接受面板窗口、且账号必须存在于当前配置
+  const chatApi = (e: Electron.IpcMainInvokeEvent): ChatManager => {
+    if (!chat || e.sender !== win?.webContents) throw new Error('FORBIDDEN')
+    return chat
+  }
+  const knownAccount = (id: unknown): string => {
+    if (typeof id !== 'string' || !getConfig().accounts[id]) throw new Error('UNKNOWN_ACCOUNT')
+    return id
+  }
+  ipcMain.handle('chat:snapshot', (e, id) => chatApi(e).snapshot(knownAccount(id)))
+  ipcMain.handle('chat:subscribe', (e, id, visible) => chatApi(e).setVisible(knownAccount(id), visible === true))
+  ipcMain.handle('chat:send', (e, id, text, resendOf) =>
+    chatApi(e).send(knownAccount(id), typeof text === 'string' ? text : '', typeof resendOf === 'string' ? resendOf : undefined)
+  )
+  ipcMain.handle('chat:sync', (e, id) => chatApi(e).sync(knownAccount(id)))
+  ipcMain.handle('chat:verify', (e, id, sendId) => chatApi(e).verify(knownAccount(id), String(sendId ?? '')))
   ipcMain.handle('dialog:confirm', async (_e, message: string) => {
     if (!win) return false
     const r = await dialog.showMessageBox(win, { type: 'warning', buttons: ['取消', '确定'], defaultId: 0, cancelId: 0, message })
@@ -321,12 +342,22 @@ app.whenReady().then(() => {
   // 账号页面里用不上拼写检查，关掉省一点内存和 CPU
   app.on('session-created', (ses) => ses.setSpellCheckerEnabled(false))
   const cfg = loadConfig()
+  chat = new ChatManager({
+    simulate: () => getConfig().rules.lightChat.simulate,
+    onSnapshot: (accountId, snapshot) => send('chat:snapshot', accountId, snapshot)
+  })
   buildMenu()
   registerIpc()
   createWindow(cfg)
   // 不在启动时自动检查更新，只有用户点「检查更新…」才查
 
-  onConfigChange((c) => send('config:changed', c))
+  onConfigChange((c) => {
+    send('config:changed', c)
+    // 清理已删除账号、切回网页或关闭轻量功能的会话与订阅
+    chat?.prune(
+      new Set(Object.keys(c.accounts).filter((id) => effectiveViewMode(c.accounts[id], c.rules.lightChat) === 'chat'))
+    )
+  })
   // 冷路径的串行队列状态（排队中 / 读取中）推给界面
   initUsageQueue((id, state) => send('usage:state', id, state))
   // 自动刷新由渲染层驱动（它知道哪些页面已经加载，热路径不用开窗）
@@ -338,6 +369,7 @@ app.whenReady().then(() => {
 })
 
 app.on('before-quit', () => {
+  chat?.dispose()
   flushConfig()
 })
 

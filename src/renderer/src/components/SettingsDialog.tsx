@@ -1,4 +1,5 @@
 import type { AppConfig, ProcMetric, Rules } from '../../../shared/types'
+import type { LightChatRules } from '../../../shared/chat'
 import { useEffect, useState } from 'react'
 
 /** 主进程推来的更新进度（见 src/main/updater.ts） */
@@ -20,6 +21,8 @@ interface Props {
   pressure: boolean
   warmPoolSize: number
   onWarmPoolSize: (n: number) => void
+  lightChat: LightChatRules
+  onLightChat: (patch: Partial<LightChatRules>) => void
   /** 定时刷新间隔（分钟）；0 = 关闭 */
   autoRefreshMin: number
   onAutoRefreshMin: (n: number) => void
@@ -124,6 +127,8 @@ export function SettingsDialog({
   perf, onPerf, metrics, accounts, running, pressure,
   warmPoolSize,
   onWarmPoolSize,
+  lightChat,
+  onLightChat,
   autoRefreshMin,
   onAutoRefreshMin,
   accountCount
@@ -225,6 +230,12 @@ export function SettingsDialog({
                   </Row>
                   <Row stacked label="定时刷新额度" desc="只刷新已加载的空闲页面。手动刷新可临时打开休眠账号。">
                     <Segmented value={autoRefreshMin} choices={REFRESH_CHOICES} onChange={onAutoRefreshMin} />
+                  </Row>
+                  <Row stacked label="轻量聊天（试验，P0）" desc="给列头菜单里的「轻量聊天」总开关。关闭后所有账号回到完整网页，原配置不变。">
+                    <Segmented value={lightChat.enabled ? 1 : 0} choices={[[0, '关闭'], [1, '开启']]} onChange={(n) => onLightChat({ enabled: n === 1 })} />
+                  </Row>
+                  <Row stacked label="模拟演练通道" desc="仅用于预览轻量聊天界面：不连接 Muse、不发送真实消息，列内会标注「模拟演练」。真实轻量通道尚无验证证据。">
+                    <Segmented value={lightChat.simulate ? 1 : 0} choices={[[0, '关闭'], [1, '开启']]} onChange={(n) => onLightChat({ simulate: n === 1 })} />
                   </Row>
                 </div>
                 <div className="set-group">

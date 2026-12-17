@@ -1,0 +1,363 @@
+// 主进程轻量聊天会话管理器（P0-B）：
+// 账号身份/代次/写锁、消息合并、历史核对、断线恢复与资源清理都在这里；
+// 渲染层只通过受限 IPC 拿普通数据快照并提交文本。
+// 日志默认只记脱敏标识、耗时与事件类型，不记录正文或凭据。
+import type { Binding, ChatEvent, ChatTransport, HistoryQuery, Payload, Send } from './model.ts'
+import type { ChatSnapshot } from '../../shared/chat.ts'
+import { unavailableSnapshot } from '../../shared/chat.ts'
+import { batchSnapshots } from './batch.ts'
+import { ChatSession } from './session.ts'
+import { SimulatedChatTransport } from './simulated.ts'
+
+export interface ChatManagerOptions {
+  /** 模拟演练通道开关（来自配置 lightChat.simulate） */
+  simulate: () => boolean
+  /** 把某个账号的最新快照推给渲染层 */
+  onSnapshot: (accountId: string, snapshot: ChatSnapshot) => void
+  /** 可选脱敏日志出口 */
+  log?: (line: { accountId: string; kind: string; ms?: number }) => void
+}
+
+interface Entry {
+  accountId: string
+  transport: ChatTransport
+  simulated: boolean
+  binding?: Binding
+  session?: ChatSession
+  stop?: () => void
+  visible: boolean
+  error: string | null
+  queue: Promise<unknown>
+  batch: { push(event: ChatEvent, value: ChatSnapshot): void; close(): void }
+  disposed: boolean
+}
+
+interface SnapshotBatch {
+  push(event: ChatEvent, value: ChatSnapshot): void
+  close(): void
+}
+
+function errText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err)
+}
+
+export class ChatManager {
+  private entries = new Map<string, Entry>()
+  private simulated: SimulatedChatTransport | null = null
+  private opts: ChatManagerOptions
+
+  constructor(opts: ChatManagerOptions) {
+    this.opts = opts
+  }
+
+  private log(accountId: string, kind: string, ms?: number): void {
+    if (process.env.MUSE_PANEL_CHAT_LOG) console.log(`[chat] account=${accountId} kind=${kind}${ms != null ? ` ms=${ms}` : ''}`)
+    optsLog(this.opts, { accountId, kind, ms })
+  }
+
+  private transport(): SimulatedChatTransport | null {
+    if (!this.opts.simulate()) return null
+    if (!this.simulated) this.simulated = new SimulatedChatTransport()
+    return this.simulated
+  }
+
+  private ensureEntry(accountId: string): Entry | null {
+    const transport = this.transport()
+    if (!transport) return null
+    const existing = this.entries.get(accountId)
+    if (existing) return existing
+    const entry: Entry = {
+      accountId,
+      transport,
+      simulated: true,
+      visible: false,
+      error: null,
+      queue: Promise.resolve(),
+      batch: { push: () => {}, close: () => {} },
+      disposed: false
+    }
+    const batch: SnapshotBatch = batchSnapshots<ChatSnapshot>(
+      (snap) => {
+        if (!entry.disposed) this.opts.onSnapshot(accountId, snap)
+      },
+      (err) => console.error('[chat] snapshot publish failed', errText(err))
+    )
+    entry.batch = batch
+    this.entries.set(accountId, entry)
+    return entry
+  }
+
+  private enqueue<T>(entry: Entry, job: () => Promise<T>): Promise<T> {
+    const run = entry.queue.then(job, job)
+    entry.queue = run.then(
+      () => {},
+      () => {}
+    )
+    return run
+  }
+
+  private build(accountId: string, entry: Entry | undefined): ChatSnapshot {
+    if (!entry || !entry.session) return unavailableSnapshot(accountId, this.reason(accountId))
+    const s = entry.session
+    const view = s.view()
+    const turns: Record<string, string> = {}
+    for (const m of s.messages) if (m.turnId && !(m.turnId in turns)) turns[m.turnId] = s.turnStatus(m.turnId)
+    for (const w of s.active) if (!(w.turnId in turns)) turns[w.turnId] = s.turnStatus(w.turnId)
+    return {
+      accountId,
+      available: true,
+      transport: entry.simulated ? 'simulated' : 'none',
+      simulated: entry.simulated,
+      conversationId: s.binding.conversationId,
+      epoch: s.binding.epoch,
+      connection: s.connection,
+      syncing: !!s.sync,
+      error: entry.error ?? s.error ?? null,
+      messages: view.main,
+      subtasks: view.subtasks,
+      local: view.local,
+      active: s.active.map((w) => ({ ...w })),
+      sends: s.sends.map((x) => ({ ...x })),
+      turns
+    }
+  }
+
+  private reason(accountId: string): string {
+    void accountId
+    if (!this.opts.simulate()) {
+      return '尚无已验证的轻量通信通道（真实账号需单独授权验证）。可在「设置 → 通用」开启「模拟演练通道」查看界面，或打开完整网页。'
+    }
+    return '模拟通道尚未连接，请重新切换到轻量聊天，或打开完整网页。'
+  }
+
+  snapshot(accountId: string): ChatSnapshot {
+    return this.build(accountId, this.entries.get(accountId))
+  }
+
+  private publishEvent(entry: Entry, event: ChatEvent): void {
+    if (entry.disposed) return
+    entry.batch.push(event, this.build(entry.accountId, entry))
+  }
+
+  private publishNow(entry: Entry): void {
+    if (entry.disposed) return
+    const b: Binding = entry.session?.binding ?? { accountId: entry.accountId, conversationId: 'main', epoch: 0 }
+    const marker: ChatEvent = { ...b, seq: 0, event: 'connection.changed', state: entry.session?.connection ?? 'connecting' }
+    entry.batch.push(marker, this.build(entry.accountId, entry))
+  }
+
+  private localEvent(entry: Entry, payload: Payload): ChatEvent {
+    const s = entry.session!
+    if (entry.transport.local) return entry.transport.local(s.binding, payload)
+    return { ...payload, ...s.binding, seq: s.seq + 1 } as ChatEvent
+  }
+
+  private async bindSession(entry: Entry, saved?: ReturnType<ChatSession['checkpoint']>): Promise<ChatSession> {
+    for (let i = 0; i < 3; i++) {
+      const nb = await entry.transport.bind(entry.accountId)
+      const session = new ChatSession(nb, saved)
+      if (session.binding.epoch === nb.epoch) return session
+    }
+    throw new Error('BIND_EPOCH_MISMATCH')
+  }
+
+  private attach(entry: Entry, session: ChatSession): void {
+    entry.stop?.()
+    entry.stop = entry.transport.subscribe(session.binding, (ev) => {
+      if (entry.disposed || entry.session !== session) return
+      if (ev.epoch !== session.binding.epoch) return
+      session.apply(ev)
+      this.publishEvent(entry, ev)
+    })
+  }
+
+  private async syncInternal(entry: Entry): Promise<void> {
+    const s = entry.session
+    if (!s) return
+    const t0 = Date.now()
+    try {
+      const query: HistoryQuery = s.historyQuery()
+      const history = await entry.transport.readHistory(s.binding, query)
+      const e = this.localEvent(entry, { event: 'history.synced', history })
+      s.apply(e)
+      entry.error = null
+      this.log(entry.accountId, 'sync', Date.now() - t0)
+      this.publishEvent(entry, e)
+    } catch (err) {
+      entry.error = `历史同步失败：${errText(err)}`
+      this.log(entry.accountId, 'sync-error')
+    }
+  }
+
+  private async resume(entry: Entry): Promise<void> {
+    if (!entry.session) {
+      const session = await this.bindSession(entry)
+      entry.session = session
+      entry.binding = { ...session.binding }
+      this.attach(entry, session)
+      await this.syncInternal(entry)
+      return
+    }
+    if (!entry.stop) {
+      // 暂停过的列：重新绑定递增代次，先按上次锚点核对历史
+      const session = await this.bindSession(entry, entry.session.checkpoint())
+      entry.session = session
+      entry.binding = { ...session.binding }
+      this.attach(entry, session)
+      await this.syncInternal(entry)
+    }
+  }
+
+  private pause(entry: Entry): void {
+    const s = entry.session
+    if (!s || !entry.stop) return
+    const inflight =
+      s.active.length > 0 ||
+      s.messages.some((m) => !m.ended) ||
+      s.sends.some((x) => x.phase === 'observed' || x.phase === 'submitted')
+    // 有进行中的发送或回复时保留必要的接收状态
+    if (inflight) return
+    entry.stop()
+    entry.stop = undefined
+  }
+
+  setVisible(accountId: string, visible: boolean): Promise<ChatSnapshot> {
+    // 从未连接过的不可见列（不在当前组 / 滚出视口）不建立会话
+    if (!visible && !this.entries.has(accountId)) return Promise.resolve(this.snapshot(accountId))
+    const entry = this.ensureEntry(accountId)
+    if (!entry) return Promise.resolve(this.snapshot(accountId))
+    return this.enqueue(entry, async () => {
+      entry.visible = visible
+      if (visible) await this.resume(entry)
+      else this.pause(entry)
+      this.publishNow(entry)
+      return this.build(accountId, entry)
+    })
+  }
+
+  send(accountId: string, text: string, resendOf?: string): Promise<{ ok: boolean; error?: string; snapshot: ChatSnapshot }> {
+    const entry = this.ensureEntry(accountId)
+    if (!entry) return Promise.resolve({ ok: false, error: '尚无可用轻量通信通道', snapshot: this.snapshot(accountId) })
+    return this.enqueue(entry, async () => {
+      const fail = (error: string) => ({ ok: false, error, snapshot: this.build(accountId, entry) })
+      if (!entry.session || !entry.stop) await this.resume(entry)
+      const s = entry.session
+      if (!s) return fail('通道尚未就绪')
+      const normalized = text.replace(/\r\n/g, '\n')
+      if (!normalized.trim()) return fail('消息不能为空')
+      if (normalized.length > 8000) return fail('消息过长（上限 8000 字）')
+      let send: Send
+      try {
+        if (resendOf) {
+          const old = s.sends.find((x) => x.sendId === resendOf)
+          if (!old) return fail('找不到原来的发送记录')
+          if (old.phase !== 'failed-before-submit') {
+            return fail('原消息可能已送达，手动重发可能重复。请先核对历史或打开网页确认。')
+          }
+          if (normalized !== old.text) return fail('重发内容需与原内容一致；要改内容请直接发送新消息')
+          send = s.retry(resendOf)
+        } else {
+          send = s.observe(normalized)
+        }
+      } catch (err) {
+        return fail(errText(err))
+      }
+      this.publishNow(entry)
+      const t0 = Date.now()
+      try {
+        await entry.transport.send(s.binding, send)
+        this.log(accountId, 'send', Date.now() - t0)
+      } catch (err) {
+        const cur = s.sends.find((x) => x.sendId === send.sendId)
+        if (cur && cur.phase === 'observed') cur.phase = 'failed-before-submit'
+        else if (cur && cur.phase === 'submitted') cur.phase = 'unknown'
+        entry.error = `发送失败：${errText(err)}`
+        this.log(accountId, 'send-error', Date.now() - t0)
+        this.publishNow(entry)
+        return fail(entry.error)
+      }
+      return { ok: true, snapshot: this.build(accountId, entry) }
+    })
+  }
+
+  verify(accountId: string, sendId: string): Promise<ChatSnapshot> {
+    const entry = this.entries.get(accountId)
+    if (!entry?.session) return Promise.resolve(this.snapshot(accountId))
+    return this.enqueue(entry, async () => {
+      const s = entry.session!
+      try {
+        const messageId = await entry.transport.verify(s.binding, sendId)
+        if (messageId) {
+          const e = this.localEvent(entry, { event: 'send.verified', sendId, messageId })
+          s.apply(e)
+          this.publishEvent(entry, e)
+          entry.error = null
+        } else {
+          entry.error = '历史里还没有这条消息的可靠回执，结果仍不确定'
+        }
+      } catch (err) {
+        entry.error = `核对失败：${errText(err)}`
+      }
+      this.log(accountId, 'verify')
+      await this.syncInternal(entry)
+      this.publishNow(entry)
+      return this.build(accountId, entry)
+    })
+  }
+
+  sync(accountId: string): Promise<ChatSnapshot> {
+    const entry = this.entries.get(accountId)
+    if (!entry?.session) return Promise.resolve(this.snapshot(accountId))
+    return this.enqueue(entry, async () => {
+      if (!entry.stop) await this.resume(entry)
+      else await this.syncInternal(entry)
+      this.publishNow(entry)
+      return this.build(accountId, entry)
+    })
+  }
+
+  remove(accountId: string): void {
+    const entry = this.entries.get(accountId)
+    if (!entry) return
+    entry.disposed = true
+    entry.stop?.()
+    entry.stop = undefined
+    entry.batch.close()
+    this.entries.delete(accountId)
+    if (entry.transport instanceof SimulatedChatTransport) entry.transport.remove(accountId)
+    this.log(accountId, 'remove')
+    this.opts.onSnapshot(accountId, this.build(accountId, undefined))
+  }
+
+  private clearAll(): void {
+    const removed = [...this.entries.keys()]
+    for (const id of removed) {
+      const entry = this.entries.get(id)!
+      entry.disposed = true
+      entry.stop?.()
+      entry.stop = undefined
+      entry.batch.close()
+      this.entries.delete(id)
+    }
+    this.simulated?.dispose()
+    this.simulated = null
+    for (const id of removed) this.opts.onSnapshot(id, this.build(id, undefined))
+  }
+
+  /** 配置变化时清理已删除账号、切回网页的账号，或关闭模拟通道 */
+  prune(validAccountIds: Set<string>): void {
+    if (!this.opts.simulate()) {
+      this.clearAll()
+      return
+    }
+    for (const id of [...this.entries.keys()]) if (!validAccountIds.has(id)) this.remove(id)
+  }
+
+  dispose(): void {
+    this.clearAll()
+  }
+}
+
+function optsLog(opts: ChatManagerOptions, line: { accountId: string; kind: string; ms?: number }): void {
+  opts.log?.(line)
+}

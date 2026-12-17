@@ -1,8 +1,9 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type { AppConfig, ProcMetric, Usage } from '../shared/types'
 import type { UsageReadResult, UsageStructured } from '../shared/usage-read'
+import type { ChatSnapshot } from '../shared/chat'
 
-const CHANNELS = ['window:minimized', 'config:changed', 'usage:state', 'update:progress', 'ui:openSettings'] as const
+const CHANNELS = ['window:minimized', 'config:changed', 'usage:state', 'update:progress', 'ui:openSettings', 'chat:snapshot'] as const
 type Channel = (typeof CHANNELS)[number]
 
 const api = {
@@ -35,6 +36,22 @@ const api = {
   confirm: (message: string) => ipcRenderer.invoke('dialog:confirm', message),
   notify: (title: string, body: string) => ipcRenderer.send('notify', title, body),
   setTrafficLights: (visible: boolean) => ipcRenderer.send('window:trafficLights', visible),
+  // 轻量聊天（P0-B）：只暴露普通数据操作，不开放任意脚本或凭据
+  chat: {
+    snapshot: (id: string): Promise<ChatSnapshot> => ipcRenderer.invoke('chat:snapshot', id),
+    subscribe: (id: string, visible: boolean): Promise<ChatSnapshot> => ipcRenderer.invoke('chat:subscribe', id, visible),
+    send: (id: string, text: string, resendOf?: string): Promise<{ ok: boolean; error?: string; snapshot: ChatSnapshot }> =>
+      ipcRenderer.invoke('chat:send', id, text, resendOf),
+    sync: (id: string): Promise<ChatSnapshot> => ipcRenderer.invoke('chat:sync', id),
+    verify: (id: string, sendId: string): Promise<ChatSnapshot> => ipcRenderer.invoke('chat:verify', id, sendId),
+    onSnapshot: (cb: (accountId: string, snapshot: ChatSnapshot) => void): (() => void) => {
+      const h = (_e: unknown, accountId: string, snapshot: ChatSnapshot): void => cb(accountId, snapshot)
+      ipcRenderer.on('chat:snapshot', h)
+      return (): void => {
+        ipcRenderer.removeListener('chat:snapshot', h)
+      }
+    }
+  },
   on: (channel: Channel, cb: (...args: unknown[]) => void) => {
     if (!CHANNELS.includes(channel)) throw new Error(`channel not allowed: ${channel}`)
     const h = (_e: unknown, ...args: unknown[]): void => cb(...args)

@@ -1,0 +1,94 @@
+// 旧配置升级与轻量聊天开关：npm run typecheck 之外用 node --test 直接验证归一化纯函数
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { normalizeConfig } from '../src/shared/config-normalize.ts'
+import { DEFAULT_LIGHT_CHAT, effectiveViewMode } from '../src/shared/chat.ts'
+
+const legacy = {
+  version: 1,
+  homeUrl: 'https://muse.ai/',
+  window: { width: 1400, height: 900, activeTabId: 'g2', sidebarCollapsed: true, sidebarWidth: 200 },
+  tabs: [
+    { id: 'g1', name: '组一', color: '#123456', accountIds: ['a2', 'a1'] },
+    { id: 'g2', name: '组二', accountIds: ['a3'] }
+  ],
+  accounts: {
+    a1: {
+      id: 'a1',
+      name: '号一',
+      remark: '备注保留',
+      sleeping: true,
+      usage: { weeklyPercent: 42, extraText: '12 亿个词元', raw: 'raw-keep', updatedAt: 1700000000000 },
+      manualUsage: '88%',
+      resetDate: '2026-12-20',
+      resetTime: '09:30'
+    },
+    a2: { id: 'a2', name: '号二', remark: '固定页', pinned: true, usage: {}, manualUsage: '' },
+    a3: { id: 'a3', name: '号三', usage: {}, manualUsage: '', viewMode: 'bogus' }
+  },
+  rules: {
+    chat: { input: 'textarea.x', sendButton: 'button.y' },
+    usage: { intervalMin: 30 },
+    perf: { memoryMode: 2, warmPoolSize: 3, pauseLoopingVideos: false }
+  }
+}
+
+test('旧配置升级：原有字段、账号顺序、分组、固定、休眠与额度全部保留', () => {
+  const c = normalizeConfig(structuredClone(legacy))
+  assert.equal(c.homeUrl, 'https://muse.ai/')
+  assert.deepEqual(c.window, legacy.window)
+  assert.deepEqual(c.tabs.map((t) => [t.id, t.name, t.accountIds]), [
+    ['g1', '组一', ['a2', 'a1']],
+    ['g2', '组二', ['a3']]
+  ])
+  assert.equal(c.tabs[0].color, '#123456')
+  assert.ok(c.tabs[1].color, '缺少颜色的组会补分配颜色')
+  const a1 = c.accounts.a1
+  assert.equal(a1.remark, '备注保留')
+  assert.equal(a1.sleeping, true)
+  assert.equal(a1.manualUsage, '88%')
+  assert.equal(a1.resetDate, '2026-12-20')
+  assert.equal(a1.resetTime, '09:30')
+  assert.equal(a1.usage.weeklyPercent, 42)
+  assert.equal(a1.usage.extraText, '12 亿个词元')
+  assert.equal(a1.usage.raw, 'raw-keep')
+  assert.equal(a1.usage.updatedAt, 1700000000000)
+  assert.equal(c.accounts.a2.pinned, true)
+  // 旧配置的其它规则保持；现有迁移（30 → 60 分钟）照旧
+  assert.equal(c.rules.chat.input, 'textarea.x')
+  assert.equal(c.rules.chat.sendButton, 'button.y')
+  assert.equal(c.rules.usage.intervalMin, 60)
+  assert.equal(c.rules.perf.memoryMode, 2)
+  assert.equal(c.rules.perf.warmPoolSize, 3)
+  assert.equal(c.rules.perf.pauseLoopingVideos, false)
+  // 新增字段：缺省 web，功能开关取默认值
+  assert.equal(a1.viewMode, undefined)
+  assert.equal(c.accounts.a3.viewMode, undefined, '非法 viewMode 被移除')
+  assert.deepEqual(c.rules.lightChat, DEFAULT_LIGHT_CHAT)
+})
+
+test('轻量聊天开关关闭后所有账号回到网页，固定页不偷偷加载轻量列', () => {
+  const c = normalizeConfig(structuredClone(legacy))
+  assert.equal(effectiveViewMode({ viewMode: 'chat' }, { enabled: true }), 'chat')
+  assert.equal(effectiveViewMode({ viewMode: 'chat' }, { enabled: false }), 'web')
+  assert.equal(effectiveViewMode({ viewMode: 'chat', sleeping: true }, { enabled: true }), 'web')
+  assert.equal(effectiveViewMode({}, { enabled: true }), 'web')
+
+  const off = normalizeConfig({ ...structuredClone(legacy), rules: { ...legacy.rules, lightChat: { enabled: false } } })
+  assert.equal(off.rules.lightChat.enabled, false)
+  assert.equal(off.rules.lightChat.simulate, DEFAULT_LIGHT_CHAT.simulate)
+  assert.equal(off.accounts.a1.viewMode, undefined)
+  assert.equal(off.accounts.a2.pinned, true)
+  // 原账号与配置没有被清掉
+  assert.deepEqual(Object.keys(off.accounts), ['a1', 'a2', 'a3'])
+})
+
+test('显式选择轻量聊天保留在配置里，重新归一化不丢', () => {
+  const raw = structuredClone(legacy)
+  raw.accounts.a2.viewMode = 'chat'
+  const c = normalizeConfig(raw)
+  assert.equal(c.accounts.a2.viewMode, 'chat')
+  const again = normalizeConfig(structuredClone(c))
+  assert.equal(again.accounts.a2.viewMode, 'chat')
+  assert.equal(again.accounts.a2.pinned, true, '固定标记保留，但只对网页生效')
+})

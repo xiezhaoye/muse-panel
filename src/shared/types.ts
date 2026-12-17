@@ -1,4 +1,5 @@
 // 主进程、preload、渲染层共用的类型与默认配置。
+import { DEFAULT_LIGHT_CHAT, type LightChatRules } from './chat.ts'
 
 export interface Usage {
   weeklyPercent: number | null // 每周额度已用 %
@@ -22,6 +23,7 @@ export interface Account {
   manualUsage: string // 手填兜底
   resetDate?: string // 手填的重置日期 "YYYY-MM-DD"
   resetTime?: string // 手填的重置时刻 "HH:MM"（页面上抓不到时间，只抓得到日期）
+  viewMode?: 'web' | 'chat' // 缺省/未设为 web；chat 需同时开启 rules.lightChat.enabled
 }
 
 export interface Tab {
@@ -62,6 +64,7 @@ export interface Rules {
     intervalMin: number // 定时刷新间隔（分钟），0 = 不自动刷新
   }
   layout: LayoutRule[]
+  lightChat: LightChatRules
   perf: {
     pauseLoopingVideos: boolean // 头像等循环播放的装饰视频，四路同时解码很耗 GPU
     hibernateAfterMin: number // 离开某个组多少分钟后卸载该组的页面以释放内存；0 = 从不（全部常驻）
@@ -117,6 +120,7 @@ export const DEFAULT_RULES: Rules = {
     generalTabText: '通用',
     intervalMin: 60
   },
+  lightChat: { ...DEFAULT_LIGHT_CHAT },
   perf: { pauseLoopingVideos: true, hibernateAfterMin: 10, memoryMode: 0, budgetMB: 0, warmPoolSize: -1 },
   layout: [
     { selector: '[data-testid="app-download-dock-mark"]', action: 'hide', note: '下载 Muse 应用' },

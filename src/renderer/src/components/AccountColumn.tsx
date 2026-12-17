@@ -11,6 +11,8 @@ import {
   type Rules
 } from '../../../shared/types'
 import { registry, WebviewEl } from '../webviewRegistry'
+import { effectiveViewMode, type LightChatRules } from '../../../shared/chat'
+import { ChatColumn } from './ChatColumn'
 import { IconClock, IconGear, IconGrip, IconMoon, IconPencil, IconRefresh, IconTrash, IconWork } from './icons'
 
 interface Props {
@@ -32,6 +34,7 @@ interface Props {
   usageState: 'queued' | 'running' | undefined
   usageFlash: UsageFlash | null
   onRefreshUsage: () => void
+  lightChat: LightChatRules
 }
 
 export type UsageFlash = { kind: 'ok' | 'same' | 'error'; text: string }
@@ -108,6 +111,9 @@ function WeeklyUsage(p: {
 export function AccountColumn(p: Props): React.JSX.Element {
   const { account: a, status: s } = p
   const holder = useRef<HTMLDivElement>(null)
+  const sectionRef = useRef<HTMLElement>(null)
+  // 轻量聊天模式：不创建账号网页，只显示聊天列（休眠优先于模式）
+  const chatMode = effectiveViewMode(a, p.lightChat) === 'chat' && !a.sleeping
   const [menuOpen, setMenuOpen] = useState(false)
   // 页面还没 dom-ready 时先显示上次的截图
   const [loaded, setLoaded] = useState(false)
@@ -145,11 +151,11 @@ export function AccountColumn(p: Props): React.JSX.Element {
   }, [JSON.stringify(p.rules), a.id])
 
   useEffect(() => {
-    if (!holder.current || !p.visible) return
+    if (!sectionRef.current || !p.visible) return
     const observer = new IntersectionObserver(([entry]) => {
       p.onViewport(a.id, entry.intersectionRect.width > 0 && entry.intersectionRect.height > 0)
     }, { threshold: [0, 0.001] })
-    observer.observe(holder.current)
+    observer.observe(sectionRef.current)
     return () => {
       observer.disconnect()
       p.onViewport(a.id, false)
@@ -167,7 +173,7 @@ export function AccountColumn(p: Props): React.JSX.Element {
 
   // webview 只创建一次，之后不随排序/切组移动 DOM（移动会导致页面重载）
   useEffect(() => {
-    if (!p.mounted || a.sleeping || !holder.current || !p.musePreload) return
+    if (!p.mounted || a.sleeping || chatMode || !holder.current || !p.musePreload) return
     const wv = document.createElement('webview') as WebviewEl
     wv.setAttribute('partition', `persist:muse-${a.id}`)
     wv.setAttribute('preload', p.musePreload)
@@ -221,13 +227,37 @@ export function AccountColumn(p: Props): React.JSX.Element {
       wv.remove()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [p.mounted, a.sleeping, p.musePreload])
+  }, [p.mounted, a.sleeping, p.musePreload, chatMode])
 
   const style: React.CSSProperties = p.visible
     ? { order: p.order, transform: CSS.Translate.toString(sortable.transform), transition: sortable.transition }
     : {}
 
   const extra = a.usage.extraText ? a.usage.extraText.replace(/个(词元|口令)$/, ' $1') : null
+
+  // 切到轻量聊天：若完整网页里有未提交内容，先确认再切（不能安全关闭就保留原因）
+  const openChat = async (): Promise<void> => {
+    setMenuOpen(false)
+    if (chatMode || a.sleeping) return
+    if (p.mounted) {
+      // 切走前向页面要一次实时状态（草稿/上传/生成中），拿不到就按已知状态判断
+      const fresh = registry.isReady(a.id) ? await registry.probe(a.id) : null
+      const st = fresh ?? registry.get(a.id)?.status ?? null
+      if (st && (st.busy || st.draft || st.uploading)) {
+        const ok = await window.panel.confirm(
+          '完整网页里还有未发送草稿、上传或正在生成的回复。\n切到轻量聊天会关闭该网页，未提交的内容会丢失。仍要切换？'
+        )
+        if (!ok) return
+      }
+    }
+    p.onChange((x) => (x.viewMode = 'chat'))
+  }
+
+  const openWeb = (): void => {
+    setMenuOpen(false)
+    if (!chatMode) return
+    p.onChange((x) => (x.viewMode = 'web'))
+  }
 
   const confirmSleep = async (): Promise<void> => {
     setMenuOpen(false)
@@ -238,7 +268,10 @@ export function AccountColumn(p: Props): React.JSX.Element {
 
   return (
     <section
-      ref={sortable.setNodeRef}
+      ref={(node) => {
+        sectionRef.current = node
+        sortable.setNodeRef(node)
+      }}
       className={`column ${p.visible ? 'visible' : 'hidden'} ${sortable.isDragging ? 'dragging' : ''}`}
       style={style}
     >
@@ -314,6 +347,19 @@ export function AccountColumn(p: Props): React.JSX.Element {
               <span className="mi-main">刷新</span>
               <span className="mi-note">重新加载这一列</span>
             </button>
+            {!a.sleeping && (
+              chatMode ? (
+                <button className="menu-item" onClick={openWeb}>
+                  <span className="mi-main">打开完整网页</span>
+                  <span className="mi-note">回到真实账号页面</span>
+                </button>
+              ) : (
+                <button className="menu-item" onClick={() => void openChat()}>
+                  <span className="mi-main">轻量聊天{p.lightChat.simulate ? '（模拟演练）' : ''}</span>
+                  <span className="mi-note">不加载完整网页</span>
+                </button>
+              )
+            )}
             <label className="menu-field" title="设置重置日期后将按日期时间倒推显示剩余时间；留空则沿用抓取到的日期">
               <span className="mi-icon"><IconClock size={17} /></span>
               <span className="mi-main">重置日期</span>
@@ -387,18 +433,27 @@ export function AccountColumn(p: Props): React.JSX.Element {
           </div>
         )}
       </header>
-      <div className="webview-holder" ref={holder}>
-        {p.mounted && p.onscreen && p.snapshot && !loaded && <img className="snapshot" src={p.snapshot} alt="" />}
-        {!a.sleeping && !p.mounted && p.visible && (
-          <div className="placeholder">
-            {p.rules.perf.memoryMode === 3 ? <>
-              {s?.lastAssistant && <p>上次回复 · {s.lastAssistant}</p>}
-              <button className="set-btn" onClick={p.onActivate}>激活页面</button>
-            </> : '等待加载…'}
-          </div>
-        )}
-        {a.sleeping && <div className="placeholder">已休眠。在 ⚙ 菜单里选「工作」恢复</div>}
-      </div>
+      {chatMode ? (
+        <ChatColumn
+          account={a}
+          visible={p.visible && p.onscreen}
+          lightChat={p.lightChat}
+          onOpenWeb={openWeb}
+        />
+      ) : (
+        <div className="webview-holder" ref={holder}>
+          {p.mounted && p.onscreen && p.snapshot && !loaded && <img className="snapshot" src={p.snapshot} alt="" />}
+          {!a.sleeping && !p.mounted && p.visible && (
+            <div className="placeholder">
+              {p.rules.perf.memoryMode === 3 ? <>
+                {s?.lastAssistant && <p>上次回复 · {s.lastAssistant}</p>}
+                <button className="set-btn" onClick={p.onActivate}>激活页面</button>
+              </> : '等待加载…'}
+            </div>
+          )}
+          {a.sleeping && <div className="placeholder">已休眠。在 ⚙ 菜单里选「工作」恢复</div>}
+        </div>
+      )}
     </section>
   )
 }

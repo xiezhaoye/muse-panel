@@ -1,0 +1,124 @@
+// 轻量聊天（P0-B）：主进程、预加载、渲染层共用的纯数据类型与纯函数。
+// 这里不依赖 Electron，可直接被 node --test 导入。
+
+export type ViewMode = 'web' | 'chat'
+
+export interface LightChatRules {
+  /** 轻量聊天总开关。关闭后所有账号回到完整网页，原配置不变。 */
+  enabled: boolean
+  /** 模拟演练通道。仅用于查看界面，不连接 Muse、不发送真实消息。 */
+  simulate: boolean
+}
+
+export const DEFAULT_LIGHT_CHAT: LightChatRules = { enabled: true, simulate: true }
+
+/** 账号实际生效的展示方式：休眠优先于模式；轻量聊天总开关关闭时一律回网页。 */
+export function effectiveViewMode(
+  a: { viewMode?: string; sleeping?: boolean } | null | undefined,
+  lightChat?: Partial<LightChatRules> | null
+): ViewMode {
+  if (!a || a.sleeping) return 'web'
+  if (a.viewMode !== 'chat') return 'web'
+  return lightChat?.enabled === false ? 'web' : 'chat'
+}
+
+export type Target = { accountId: string; conversationId: string }
+export type Binding = Target & { epoch: number }
+export type Connection = 'connecting' | 'online' | 'offline' | 'login-required' | 'unknown'
+
+export type Message = {
+  messageId: string // 服务端稳定 ID，本地气泡只用 Send.localId
+  revision: number
+  at: number
+  role: 'user' | 'assistant' | 'subtask'
+  text: string
+  ended: boolean
+  turnId?: string
+  parentId?: string
+  executionId?: string
+  userMessageId?: string
+  sendId?: string // 仅可信的上游关联
+}
+
+export type Send = Binding & {
+  sendId: string
+  localId: string
+  text: string
+  phase: 'observed' | 'failed-before-submit' | 'submitted' | 'verified' | 'unknown'
+  messageId?: string
+}
+
+export type Work = { turnId: string; workId: string; kind: 'tool' | 'subtask' | 'approval' }
+
+export type HistoryQuery = { anchor?: string; before?: never } | { before: string; anchor?: never }
+
+export type History = {
+  // 最新窗口包含 anchor 本身和其后的消息。即使锚点消失也须回传请求的 anchor。
+  // before 分页只供上翻，不参与实时同步。
+  anchor?: string
+  messages: Message[]
+  active: Work[]
+  endedTurns: string[]
+}
+
+type Change = Pick<Message, 'messageId' | 'revision' | 'turnId'>
+
+export type Payload =
+  | { event: 'connection.changed'; state: Connection }
+  | { event: 'send.observed' | 'send.submitted' | 'send.unknown' | 'send.failed'; sendId: string }
+  | { event: 'send.verified'; sendId: string; messageId: string }
+  | ({ event: 'message.start' } & Message)
+  | ({ event: 'text.append' | 'text.replace'; text: string } & Change)
+  | ({ event: 'message.end' } & Change)
+  | ({ event: 'tool.changed'; running: boolean } & Work)
+  | { event: 'approval.required'; turnId: string; workId: string }
+  | { event: 'turn.end'; turnId: string }
+  | { event: 'history.synced'; history: History }
+  | { event: 'stream.interrupted'; code: string }
+
+export type ChatEvent = Binding & { seq: number } & Payload
+
+export type ChatView = {
+  main: Array<Message & { owner: string }>
+  subtasks: Message[]
+  local: Send[]
+}
+
+/** 主进程发给渲染层的只读快照（普通数据，不含函数/凭据） */
+export interface ChatSnapshot {
+  accountId: string
+  /** 是否存在可用的会话通道（当前仅有模拟演练通道） */
+  available: boolean
+  transport: 'simulated' | 'none'
+  simulated: boolean
+  /** 不可用时的原因（显示给用户，不静默失败） */
+  reason?: string
+  conversationId?: string
+  epoch?: number
+  connection?: Connection
+  syncing?: boolean
+  error?: string | null
+  messages: ChatView['main']
+  subtasks: Message[]
+  local: Send[]
+  active: Work[]
+  sends: Send[]
+  /** turnId → 状态文案（待核对 / 等待审批 / 进行中 / 本轮回复结束 / 等待后续） */
+  turns: Record<string, string>
+}
+
+export function unavailableSnapshot(accountId: string, reason: string): ChatSnapshot {
+  return {
+    accountId,
+    available: false,
+    transport: 'none',
+    simulated: false,
+    reason,
+    messages: [],
+    subtasks: [],
+    local: [],
+    active: [],
+    sends: [],
+    turns: {}
+  }
+}

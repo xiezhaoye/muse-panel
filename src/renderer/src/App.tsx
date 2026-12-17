@@ -535,6 +535,7 @@ export function App(): React.JSX.Element {
                   usageState={usageState[a.id]}
                   usageFlash={usageFlash[a.id] ?? null}
                   onRefreshUsage={() => void refreshUsage(a.id)}
+                  lightChat={cfg.rules.lightChat}
                 />
               ))}
             </div>
@@ -552,6 +553,8 @@ export function App(): React.JSX.Element {
           onPerf={patch => update(c => Object.assign(c.rules.perf, patch))}
           warmPoolSize={cfg.rules.perf.warmPoolSize}
           onWarmPoolSize={(n) => update((c) => (c.rules.perf.warmPoolSize = n))}
+          lightChat={cfg.rules.lightChat}
+          onLightChat={(patch) => update((c) => Object.assign(c.rules.lightChat, patch))}
           autoRefreshMin={cfg?.rules.usage.intervalMin ?? 0}
           onAutoRefreshMin={(n) => update((c) => (c.rules.usage.intervalMin = n))}
           accountCount={Object.keys(cfg?.accounts ?? {}).length}

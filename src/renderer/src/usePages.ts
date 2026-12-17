@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { AppConfig, ProcMetric } from '../../shared/types'
 import { registry } from './webviewRegistry'
 import { planPages, protectedPage } from './pagePolicy'
+import { effectiveViewMode } from '../../shared/chat'
 
 export function usePages(cfg: AppConfig | null, dragging: boolean, refreshing: Record<string, string>, settingsOpen: boolean) {
   const [mounted, setMounted] = useState(new Set<string>())
@@ -41,10 +42,12 @@ export function usePages(cfg: AppConfig | null, dragging: boolean, refreshing: R
 
   useEffect(() => {
     if (!cfg || dragging) return
-    const active = cfg.tabs.find(t => t.id === cfg.window.activeTabId)?.accountIds.filter(id =>
-      cfg.accounts[id] && !cfg.accounts[id].sleeping) ?? []
+    const lightChat = cfg.rules.lightChat
     const valid = (id: string): boolean => !!cfg.accounts[id] && !cfg.accounts[id].sleeping
-    const pinned = new Set(Object.keys(cfg.accounts).filter(id => valid(id) && cfg.accounts[id].pinned))
+    // 轻量聊天的账号不交给网页挂载调度（固定页面也只对网页生效）
+    const web = (id: string): boolean => valid(id) && effectiveViewMode(cfg.accounts[id], lightChat) === 'web'
+    const active = cfg.tabs.find(t => t.id === cfg.window.activeTabId)?.accountIds.filter(web) ?? []
+    const pinned = new Set(Object.keys(cfg.accounts).filter(id => web(id) && cfg.accounts[id].pinned))
     const now = Date.now()
     for (const id of previous.current) if (mounted.has(id)) lastSeen.current.set(id, now)
     const { wanted, drop } = planPages(cfg.rules.perf, active, visible, pinned, mounted,
@@ -63,7 +66,7 @@ export function usePages(cfg: AppConfig | null, dragging: boolean, refreshing: R
         return next
       })
     }
-    for (const id of mounted) if (!valid(id)) remove(id)
+    for (const id of mounted) if (!web(id)) remove(id)
     // 每次只排下一个页面。视口、分组或配置变动时，取消旧计划。
     const load = wanted.find(id => !mounted.has(id))
     const timer = load && setTimeout(() => {

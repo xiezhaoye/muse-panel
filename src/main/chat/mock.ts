@@ -1,19 +1,7 @@
 import type { Binding, ChatEvent, ChatTransport, History, HistoryQuery, Payload, Send } from './model.ts'
+import { AccountQueue } from './queue.ts'
 
-// 测试专用。同一账号共用一条写队列，前一操作失败也要释放。
-export class AccountQueue {
-  private tails = new Map<string, Promise<void>>()
-
-  run<T>(id: string, job: () => Promise<T>): Promise<T> {
-    const result = (this.tails.get(id) ?? Promise.resolve()).then(job)
-    const tail = result.then(() => {}, () => {})
-    this.tails.set(id, tail)
-    void tail.then(() => {
-      if (this.tails.get(id) === tail) this.tails.delete(id)
-    })
-    return result
-  }
-}
+export { AccountQueue }
 
 type Channel = {
   binding: Binding
@@ -21,6 +9,7 @@ type Channel = {
   listeners: Set<(event: ChatEvent) => void>
   online: boolean
 }
+// 测试专用（单元测试 + 模拟通道共用同一接口约定；此处仅测试使用，不接正式入口）
 export class MockChatTransport implements ChatTransport {
   private queue = new AccountQueue()
   private channels = new Map<string, Channel>()
@@ -59,6 +48,12 @@ export class MockChatTransport implements ChatTransport {
     c.seq = Math.max(c.seq, e.seq)
     if (payload.event === 'connection.changed' && e.seq === c.seq) c.online = payload.state === 'online'
     for (const fn of c.listeners) fn(e)
+    return e
+  }
+
+  local(b: Binding, payload: Payload) {
+    const c = this.channel(b)
+    const e = { ...payload, ...c.binding, seq: ++c.seq }
     return e
   }
 
