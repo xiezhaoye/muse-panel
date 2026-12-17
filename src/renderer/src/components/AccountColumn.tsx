@@ -38,6 +38,8 @@ interface Props {
   onChatSeen?: (accountId: string, messageId: string) => void
   /** 轻量聊天连接状态（用于名称右侧在线/离线圆点） */
   chatConnection?: Connection | null
+  /** 当前未登录/登录失效时才显示「登录 Muse 账号」 */
+  chatLoginRequired?: boolean
 }
 
 export type UsageFlash = { kind: 'ok' | 'same' | 'error'; text: string }
@@ -334,36 +336,27 @@ export function AccountColumn(p: Props): React.JSX.Element {
               <span className="mi-main">刷新</span>
               <span className="mi-note">{chatMode ? '重新连接并同步聊天' : '重新加载这一列'}</span>
             </button>
-            <button
-              className="menu-item"
-              onClick={() => {
-                setMenuOpen(false)
-                void (async () => {
-                  await window.panel.openLogin(a.id).catch(() => {})
-                  await window.panel.chat.sync(a.id).catch(() => {})
-                })()
-              }}
-            >
-              <span className="mi-icon"><IconWork size={17} /></span>
-              <span className="mi-main">登录 Muse 账号</span>
-              <span className="mi-note">打开独立登录窗口</span>
-            </button>
-            <label className="menu-field" title="设置重置日期后将按日期时间倒推显示剩余时间；留空则沿用抓取到的日期">
+            {p.chatLoginRequired && (
+              <button
+                className="menu-item"
+                onClick={() => {
+                  setMenuOpen(false)
+                  void (async () => {
+                    await window.panel.openLogin(a.id).catch(() => {})
+                    await window.panel.chat.sync(a.id).catch(() => {})
+                  })()
+                }}
+              >
+                <span className="mi-icon"><IconWork size={17} /></span>
+                <span className="mi-main">登录 Muse 账号</span>
+                <span className="mi-note">当前未登录，打开独立登录窗口</span>
+              </button>
+            )}
+            <div className="menu-field" title="重置日期从 Muse 使用情况自动获取，不需要手动填写">
               <span className="mi-icon"><IconClock size={17} /></span>
               <span className="mi-main">重置日期</span>
-              <input
-                type="date"
-                key={a.resetDate ?? ''}
-                defaultValue={a.resetDate ?? ''}
-                onBlur={(e) => {
-                  const v = e.target.value
-                  if (v !== (a.resetDate ?? '')) p.onChange((x) => (v ? (x.resetDate = v) : delete x.resetDate))
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
-                }}
-              />
-            </label>
+              <span className="menu-value">{a.resetDate || a.usage.resetText || '自动获取'}</span>
+            </div>
             <label className="menu-field" title="配合重置日期倒推显示；若未设日期则与抓取到的日期拼接">
               <span className="mi-icon"><IconClock size={17} /></span>
               <span className="mi-main">重置时间</span>

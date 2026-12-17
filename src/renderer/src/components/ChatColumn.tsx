@@ -18,6 +18,9 @@ const ATTACH_LABEL: Record<AttachmentInfo['kind'], string> = {
   unknown: '附件'
 }
 
+const isLoginRequiredReason = (reason?: string): boolean =>
+  !!reason && /LOGIN_REQUIRED|登录已失效|IDENTITY_UNKNOWN|无法核对当前登录身份/.test(reason)
+
 const formatSize = (n?: number): string => {
   if (!n || n <= 0) return ''
   if (n < 1024) return `${n} B`
@@ -167,6 +170,7 @@ export function ChatColumn({ account, visible, onSeen }: Props): React.JSX.Eleme
   const [follow, setFollow] = useState(true)
   const [unread, setUnread] = useState(0)
   const [sentFlash, setSentFlash] = useState<string | null>(null)
+  const [loginPhase, setLoginPhase] = useState<'idle' | 'detecting' | 'opening'>('idle')
   const listRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const fileRef = useRef<HTMLInputElement>(null)
@@ -176,6 +180,7 @@ export function ChatColumn({ account, visible, onSeen }: Props): React.JSX.Eleme
   const loadingOlder = useRef(false)
   const prevPhases = useRef<Map<string, string>>(new Map())
   const flashTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const autoLoginAttempted = useRef(false)
 
   // 订阅主进程推来的快照（只接收本账号）
   useEffect(() => {
@@ -240,6 +245,41 @@ export function ChatColumn({ account, visible, onSeen }: Props): React.JSX.Eleme
     if (followRef.current) el.scrollTop = el.scrollHeight
     else if (delta > 0) setUnread((n) => n + delta)
   }, [snap])
+
+  const loginMissing = !!snap && !snap.available && isLoginRequiredReason(snap.reason)
+
+  // 未登录/登录失效：先动态检测，确认未登录后自动弹出独立登录窗口；已登录则直接显示聊天
+  useEffect(() => {
+    if (!visible) return
+    if (snap?.available) {
+      autoLoginAttempted.current = false
+      setLoginPhase('idle')
+      return
+    }
+    if (!loginMissing) {
+      setLoginPhase('idle')
+      return
+    }
+    if (autoLoginAttempted.current) return
+    autoLoginAttempted.current = true
+    let alive = true
+    setLoginPhase('detecting')
+    const timer = setTimeout(async () => {
+      if (!alive) return
+      setLoginPhase('opening')
+      try {
+        await window.panel.openLogin(account.id)
+        if (!alive) return
+        const s = await window.panel.chat.sync(account.id)
+        if (alive) setSnap(s)
+      } catch {}
+      if (alive) setLoginPhase('idle')
+    }, 500)
+    return () => {
+      alive = false
+      clearTimeout(timer)
+    }
+  }, [visible, snap?.available, loginMissing, account.id])
 
   // 可见时记录已读锚点（只上报最新一条消息 ID）
   useEffect(() => {
@@ -439,31 +479,56 @@ export function ChatColumn({ account, visible, onSeen }: Props): React.JSX.Eleme
     <div className={`chat-col ${hasApproval ? 'has-approval' : ''}`} data-account={account.id}>
       {snap?.simulated && <div className="chat-banner">模拟演练通道 · 非真实账号数据，不会发送到 Muse</div>}
       {!snap ? (
-        <div className="chat-placeholder">正在连接轻量聊天…</div>
+        <div className="chat-placeholder chat-detect">
+          <div className="chat-typing">
+            <TypingDots />
+            <span>正在检测登录状态…</span>
+          </div>
+        </div>
       ) : !snap.available && !visible ? (
         <div className="chat-placeholder">
           <p>这一列不在当前视口或分组内。滚动或切回这一列后再连接。</p>
         </div>
+      ) : !snap.available && loginMissing ? (
+        loginPhase === 'idle' && autoLoginAttempted.current ? (
+          <div className="chat-placeholder">
+            <p>尚未登录 Muse 账号，或登录已失效。</p>
+            <div className="chat-placeholder-actions">
+              <button
+                className="set-btn primary"
+                onClick={() =>
+                  void (async () => {
+                    setActionError(null)
+                    autoLoginAttempted.current = true
+                    setLoginPhase('opening')
+                    try {
+                      await window.panel.openLogin(account.id)
+                      const s = await window.panel.chat.sync(account.id)
+                      setSnap(s)
+                    } catch (e) {
+                      setActionError(String(e))
+                    } finally {
+                      setLoginPhase('idle')
+                    }
+                  })()
+                }
+              >
+                打开登录页
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="chat-placeholder chat-detect">
+            <div className="chat-typing">
+              <TypingDots />
+              <span>{loginPhase === 'opening' ? '未登录，正在打开登录页…' : '正在检测登录状态…'}</span>
+            </div>
+          </div>
+        )
       ) : !snap.available ? (
         <div className="chat-placeholder">
           <p>{snap.reason ?? '轻量聊天不可用'}</p>
           <div className="chat-placeholder-actions">
-            <button
-              className="set-btn primary"
-              onClick={() =>
-                void (async () => {
-                  setActionError(null)
-                  try {
-                    await window.panel.openLogin(account.id)
-                    await syncNow()
-                  } catch (e) {
-                    setActionError(String(e))
-                  }
-                })()
-              }
-            >
-              登录 Muse 账号
-            </button>
             <button className="set-btn" onClick={() => void syncNow()}>
               重试
             </button>

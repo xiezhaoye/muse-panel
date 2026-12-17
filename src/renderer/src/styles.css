@@ -177,6 +177,7 @@ body.dnd-active .webview-holder { pointer-events: none; } /* 拖拽时 webview �
   padding: 10px 34px 10px 12px; border-radius: 8px; text-align: left; position: relative; font-size: 13.5px;
 }
 .menu-field { display: flex; align-items: center; gap: 10px; padding: 9px 12px; border-radius: 8px; cursor: default; font-size: 13.5px; }
+.menu-value { margin-left: auto; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .menu-field input { margin-left: auto; font: inherit; font-size: 13px; padding: 4px 8px; border: 1px solid rgba(127,127,127,.35); border-radius: 7px; background: transparent; color: var(--text); }
 .menu-item:hover { background: rgba(127,127,127,.12); }
 .mi-icon { flex: none; align-self: center; display: flex; color: var(--muted); }
@@ -316,6 +317,7 @@ body.dnd-active .webview-holder { pointer-events: none; } /* 拖拽时 webview �
 .chat-col.has-approval { box-shadow: inset 0 3px 0 var(--warn); }
 .chat-banner { flex: none; padding: 4px 12px; font-size: 11px; color: var(--warn); background: rgba(212,121,28,.1); border-bottom: 1px solid var(--line); }
 .chat-placeholder { padding: 24px; color: var(--muted); display: flex; flex-direction: column; gap: 12px; line-height: 1.6; }
+.chat-detect { min-height: 180px; align-items: center; justify-content: center; }
 .chat-placeholder-actions { display: flex; gap: 8px; }
 .chat-status { flex: none; display: flex; align-items: center; gap: 8px; padding: 6px 14px; font-size: 11.5px; color: var(--muted); border-bottom: 1px solid rgba(127,127,127,.14); background: transparent; }
 .chat-conn { display: inline-flex; align-items: center; gap: 4px; }

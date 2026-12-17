@@ -55,6 +55,11 @@ interface DragPreview {
   view: string
 }
 
+function chatNeedsLogin(snap: ChatSnapshot | undefined): boolean {
+  if (!snap || snap.available) return false
+  return /LOGIN_REQUIRED|登录已失效|IDENTITY_UNKNOWN|无法核对当前登录身份/.test(snap.reason ?? '')
+}
+
 export function App(): React.JSX.Element {
   const [cfg, setCfg] = useState<AppConfig | null>(null)
   const [musePreload, setMusePreload] = useState('')
@@ -657,6 +662,7 @@ export function App(): React.JSX.Element {
                   onRefreshUsage={() => void refreshUsage(a.id)}
                   onChatSeen={markChatSeen}
                   chatConnection={chatSnaps[a.id]?.connection ?? null}
+                  chatLoginRequired={chatNeedsLogin(chatSnaps[a.id])}
                 />
               ))}
             </div>
