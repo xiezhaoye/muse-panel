@@ -40,23 +40,29 @@
   - Carol：online，**12.5s**，`wake-requested` 1 次，历史 30 条。
 - 结论：云端休眠后首次连接约 12.5–13.4s 可恢复在线（带唤醒重试与历史同步）；当前 UI 显示「正在连接/加载」，未做专门的「冷唤醒中」提示文案。
 
-### 2.5 30 分钟持续观察（4 账号真实轻量只读连接）
+### 2.5 持续观察（4 账号真实轻量只读连接；实际运行 23.4 分钟，按用户要求以当前测试时间为准停止，不再追加长测）
 - 脚本：`/private/tmp/p2-soak.cjs`（4 账号：Bob/Frank/David/Carol，只读订阅 + 心跳，每 30s 采样进程树 RSS/footprint/CPU 与内部缓存计数）。
-- 结果见 `/private/tmp/p2-soak-result.json` / 本报告末尾「30 分钟长测结果」。
+- 结果见本报告末尾「持续观察结果」。
 
 ## 3. 其他 P2 项结论
 
 - **设备注册/推送**：已分析站点公开 JS 方法表。`node.register`（`/api/nodes/register` 等）用于把 Web/桌面客户端登记为「设备节点」（`commands_v2.ping` 等设备管理能力），不是聊天/推送通道；站点客户端也没有 Web Push / Service Worker 推送订阅（通知来自页面内/系统通知权限）。Panel 保持 `node_id` 按账号持久化用于归属核对，**不自动注册节点以避免污染账号设备列表**，推送未实现（已评估：无可用外部推送订阅接口）。
 - **复杂 presentation/widget**：已完成 `file/image/markdown` 生成物、`citation`、`option`（含真实 `kind:option` 嵌套选项）、`internal_link_action_card`（connector）等；`experience`/`widget_element` 等专用交互协议（地图、购物、日程等）仍未完整复刻，未知类型以标题/副标题/兜底文案卡片降级，不执行脚本/HTML。
-- **备注**：未真正切断 M4 物理网络（保留 SSH 管理通道），以关闭底层 WebSocket 模拟网络中断；未做 2 小时长测（已做 30 分钟）；真实发送内容均为测试提示并要求模型只回短文本，未触发审批/自动操作。
+- **备注**：未真正切断 M4 物理网络（保留 SSH 管理通道），以关闭底层 WebSocket 模拟网络中断；长测按用户要求以当前已运行的 23.4 分钟为准，不再做 2 小时长测；真实发送内容均为测试提示并要求模型只回短文本，未触发审批/自动操作。
 
 ## 4. 自动化测试与构建
 
 - m1 与 M4：`tsc --noEmit` 通过；`node --test tests/*.test.mjs` **78/78** 通过；M4 `electron-vite build` 通过。
 - M4 Electron 回归：`tests/p1.cjs`、`tests/p2.cjs`、`tests/p3.cjs`、`tests/p3-unconnected.cjs`、`tests/chat.cjs`、`tests/chat8.cjs`、`tests/pages.cjs` 全部 PASS。
 - 真实只读验证：`RESOURCE REAL PASS`（生成物 `/fs/raw` 1910 字节）、`SESSIONS/UNREAD REAL PASS`（未读/会话列表/旁聊只读切换，零写入）。
-- 版本：`0.4.0`；产物：`MusePanel_0.4.0_arm64.dmg`、`MusePanel_0.4.0_arm64.zip`（见发布提交与 `landing/release.json`）。
+- 版本：`0.4.0`；产物已本地构建：`MusePanel_0.4.0_arm64.dmg`、`MusePanel_0.4.0_arm64.zip`（M1 `dist/`）。
+- **发布说明**：按用户指示，因网络原因**暂缓大文件上传**（R2/GitHub Release 的 dmg/zip 上传、landing 部署与 M4 正式 App 覆盖更新未执行）；代码提交本地 `main` 并推送到 GitHub 仓库（如网络可用）。
 
-## 5. 30 分钟长测结果
+## 5. 持续观察结果（实际 23.4 分钟，用户要求以当前时间为准停止）
 
-（由 `/private/tmp/p2-soak-result.json` 填入，待 30 分钟运行结束后更新。）
+- 配置：4 账号（Bob/Frank/David/Carol）真实轻量只读连接（订阅 + 心跳），M4 headless Electron harness，每 30s 采样 `ps` RSS/CPU 与 `footprint -j`；采样 47 次（其中稳定期 43 次），总时长 **1,401,296 ms（约 23.4 分钟）**。
+- 在线与连接：开始 4/4 在线，结束 4/4 在线；`states=4, clients=4, listeners=4, timers=4` 全程不变。
+- 内存：稳定期 **Footprint 中位数 58.9 MiB、最小 58.1 MiB、峰值 60.8 MiB、结束 60.8 MiB**（首次稳定值 58.2 MiB）；进程树 RSS 中位数 205.7 MiB、结束 203.9 MiB（启动初期 285.7 MiB 后回落，无持续增长）。
+- CPU：中位数 0%，结束 0%。
+- 缓存/消息：消息数全程 120（4×30 窗口）不增长；`recs=120, seqByMessage=120, pending=0, unresolved=0, verified=0, approvals=0, subBufChars=0` 前后一致；`resources=3, activeTools=3` 为真实历史状态、未增长。
+- 结论：4 账号真实轻量连接 23.4 分钟内无断线、无重连、无缓存/内存持续增长；作为本次长测结果记录，不再延长。
