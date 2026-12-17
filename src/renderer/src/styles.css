@@ -591,6 +591,10 @@ body.dnd-active .webview-holder { pointer-events: none; } /* 拖拽时 webview �
 }
 .chat-identity-bar.mismatch { border-color: rgba(196,64,64,.35); background: rgba(196,64,64,.09); }
 .chat-identity-text { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+.chat-identity-account { font-weight: 700; padding: 1px 7px; border-radius: 6px; background: rgba(47,111,222,.12); color: var(--accent); }
+.chat-identity-name { font-weight: 600; }
+.chat-identity-hint { flex-basis: 100%; color: var(--muted); font-size: 10.5px; line-height: 1.4; }
+.chat-identity-text { align-items: center; row-gap: 2px; }
 .chat-identity-id { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; padding: 1px 6px; border-radius: 6px; background: rgba(127,127,127,.14); }
 .chat-identity-conv { color: var(--muted); }
 .chat-identity-btn {
@@ -692,3 +696,6 @@ body.dnd-active .webview-holder { pointer-events: none; } /* 拖拽时 webview �
 .chat-attach-link:hover { border-color: var(--accent); color: var(--accent); }
 .chat-attach-link span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-attach-link small { flex: none; color: var(--muted); font-size: 10.5px; }
+
+.chat-session-note { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 3px 8px; font-size: 11px; color: var(--muted); }
+.chat-session-note.error { color: #b45309; }

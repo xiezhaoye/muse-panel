@@ -1063,6 +1063,7 @@ test('附件限制：单个 25MB / 总计 50MB / 最多 5 个', async () => {
 
 test('首次身份绑定确认：未确认前禁止发送，确认后写入基线并允许发送', async () => {
   const hub = new MockGatewayHub()
+  hub.setIdentityDisplayName('bob', 'Bob 显示名')
   const identityStore = createMemoryIdentityStore()
   const transport = new LightweightChatTransport({
     identityProvider: (id) => hub.identity(id),
@@ -1082,7 +1083,7 @@ test('首次身份绑定确认：未确认前禁止发送，确认后写入基�
   await waitFor(() => manager.snapshot('bob').available && manager.snapshot('bob').connection === 'online')
   let snap = manager.snapshot('bob')
   assert.equal(snap.identityStatus, 'pending')
-  assert.deepEqual(snap.identityPending, { userId: 'owner-bob', conversationId: 'main' })
+  assert.deepEqual(snap.identityPending, { userId: 'owner-bob', conversationId: 'main', displayName: 'Bob 显示名' })
   assert.equal(identityStore.get('bob'), null)
   const denied = await manager.send('bob', '确认前发送')
   assert.equal(denied.ok, false)
@@ -1093,6 +1094,7 @@ test('首次身份绑定确认：未确认前禁止发送，确认后写入基�
   assert.equal(confirmed.identityPending, undefined)
   assert.equal(identityStore.get('bob')?.userId, 'owner-bob')
   assert.equal(identityStore.get('bob')?.conversationId, 'main')
+  assert.equal(identityStore.get('bob')?.displayName, 'Bob 显示名')
   const sent = await manager.send('bob', '确认后发送')
   assert.equal(sent.ok, true)
   assert.equal(hub.streamRequests.length, 1)

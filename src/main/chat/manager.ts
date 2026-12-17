@@ -60,7 +60,7 @@ interface Entry {
   attachments: Map<string, { info: PendingAttachmentInfo; input: PendingAttachmentInput }>
   /** 身份绑定确认状态 */
   identityStatus?: 'pending' | 'confirmed' | 'mismatch'
-  identityPending?: { userId: string; conversationId: string }
+  identityPending?: { userId: string; conversationId: string; displayName?: string }
   /** 服务端未读数（来自 chat.unread_count） */
   serverUnread?: number
   serverUnreadSeenAt?: number
@@ -246,10 +246,13 @@ export class ChatManager {
         entry.transport.bindConversation && targetConv !== 'main'
           ? await entry.transport.bindConversation(entry.accountId, targetConv)
           : await entry.transport.bind(entry.accountId)
-      const actual =
+      const actual: { userId: string; conversationId: string; displayName?: string } =
         targetConv === 'main'
           ? { userId: nb.userId, conversationId: nb.conversationId }
           : { userId: nb.userId, conversationId: 'main' }
+      if (typeof (nb as { displayName?: unknown }).displayName === 'string' && (nb as { displayName?: string }).displayName!.trim()) {
+        actual.displayName = (nb as { displayName?: string }).displayName!.trim().slice(0, 120)
+      }
       if (entry.channel === 'lightweight') {
         const stored = this.opts.identityStore?.get(entry.accountId) ?? null
         if (stored && (stored.userId !== actual.userId || stored.conversationId !== actual.conversationId)) {

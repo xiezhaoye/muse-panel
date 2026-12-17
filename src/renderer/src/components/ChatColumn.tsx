@@ -613,6 +613,8 @@ export function ChatColumn({ account, visible, onSeen }: Props): React.JSX.Eleme
   const [confirmingIdentity, setConfirmingIdentity] = useState(false)
   const [sessionMenuOpen, setSessionMenuOpen] = useState(false)
   const [sessionBusy, setSessionBusy] = useState(false)
+  const [sessionsLoading, setSessionsLoading] = useState(false)
+  const [sessionsError, setSessionsError] = useState<string | null>(null)
   const [sessionActionFor, setSessionActionFor] = useState<string | null>(null)
   const [sessionRenaming, setSessionRenaming] = useState<{ sessionId: string; title: string } | null>(null)
   const [connectSlow, setConnectSlow] = useState(false)
@@ -742,17 +744,20 @@ export function ChatColumn({ account, visible, onSeen }: Props): React.JSX.Eleme
     }
   }, [visible, snap?.available, loginMissing, account.id])
 
-  // 获得会话列表（主聊天 + 旁聊）
+  // 获得会话列表（主聊天 + 旁聊）；失败时清空 key 以便重试
   useEffect(() => {
     if (!visible || !snap?.available || snap.simulated || snap.connection !== 'online') return
     const key = `${account.id}:${snap.epoch ?? 0}:${snap.conversationId ?? 'main'}`
     if (sessionsFetchedKey.current === key) return
     sessionsFetchedKey.current = key
-    void window.panel.chat
-      .sessions(account.id)
-      .then((s) => setSnap(s))
-      .catch(() => {})
+    void refreshSessions()
   }, [visible, snap?.available, snap?.simulated, snap?.connection, snap?.epoch, snap?.conversationId, account.id])
+
+  // 每次打开会话菜单时刷新旁聊列表（避免首次静默失败后一直不显示旁聊）
+  useEffect(() => {
+    if (!sessionMenuOpen) return
+    void refreshSessions()
+  }, [sessionMenuOpen, account.id])
 
   // 会话菜单：点击外部 / Esc 关闭
   useEffect(() => {
@@ -859,6 +864,20 @@ export function ChatColumn({ account, visible, onSeen }: Props): React.JSX.Eleme
     setToast(text)
     if (toastTimer.current) clearTimeout(toastTimer.current)
     toastTimer.current = setTimeout(() => setToast(null), 1600)
+  }
+
+  const refreshSessions = async (): Promise<void> => {
+    setSessionsLoading(true)
+    setSessionsError(null)
+    try {
+      const s = await window.panel.chat.sessions(account.id)
+      setSnap(s)
+    } catch {
+      sessionsFetchedKey.current = ''
+      setSessionsError('加载旁聊列表失败')
+    } finally {
+      setSessionsLoading(false)
+    }
   }
 
   const openMsgMenu = (e: React.MouseEvent, text: string): void => {
@@ -1217,12 +1236,18 @@ export function ChatColumn({ account, visible, onSeen }: Props): React.JSX.Eleme
               <span>
                 {snap.identityStatus === 'mismatch' ? '登录身份与已确认基线不一致：' : '首次连接，请核对登录身份：'}
               </span>
-              <span className="chat-identity-id" title={snap.identityPending.userId}>
-                {snap.identityPending.userId.length > 18
-                  ? `${snap.identityPending.userId.slice(0, 10)}…${snap.identityPending.userId.slice(-4)}`
-                  : snap.identityPending.userId}
+              <span className="chat-identity-account" title={`viewer_id: ${snap.identityPending.userId}`}>
+                {account.name}
               </span>
-              <span className="chat-identity-conv">会话 {snap.identityPending.conversationId}</span>
+              {snap.identityPending.displayName ? (
+                <span className="chat-identity-name">Muse 身份：{snap.identityPending.displayName}</span>
+              ) : null}
+              <span className="chat-identity-conv">
+                会话 {snap.identityPending.conversationId === 'main' ? '主聊天' : snap.identityPending.conversationId}
+              </span>
+              <span className="chat-identity-hint">
+                确认只会在本机记住该登录身份；以后登录身份变化会暂停发送并隔离旧会话，避免消息串号。不确认仍可查看内容，但不能在本列发送。
+              </span>
             </div>
             <button className="chat-identity-btn" disabled={confirmingIdentity} onClick={() => void confirmIdentity()}>
               {confirmingIdentity ? '确认中…' : snap.identityStatus === 'mismatch' ? '核对无误，绑定新身份' : '确认绑定'}
@@ -1401,6 +1426,18 @@ export function ChatColumn({ account, visible, onSeen }: Props): React.JSX.Eleme
                       </div>
                     )
                   })}
+                  {sessionsLoading && <div className="chat-session-note">正在加载旁聊…</div>}
+                  {sessionsError && (
+                    <div className="chat-session-note error">
+                      <span>{sessionsError}</span>
+                      <button className="chat-session-mini" onClick={() => void refreshSessions()}>
+                        重试
+                      </button>
+                    </div>
+                  )}
+                  {snap?.sessions && !sessionsLoading && !sessionsError && activeSessions.filter((x) => !x.isPrimary).length === 0 && (
+                    <div className="chat-session-note">暂无旁聊</div>
+                  )}
                   {archivedSessions.length > 0 && (
                     <div className="chat-session-archived">
                       <div className="chat-session-section">已归档</div>

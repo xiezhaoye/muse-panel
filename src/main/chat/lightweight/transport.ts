@@ -407,7 +407,19 @@ export class LightweightChatTransport implements ChatTransport {
       this.closeAccount(accountId, state)
       throw err
     }
-    return { ...binding, userId: identity.userId }
+    // 读取账号在 Muse 的设置名称（/identity），仅用于首次身份确认界面展示；失败不影响连接
+    let displayName: string | undefined
+    try {
+      const res = await state.client!.http({ verb: 'GET', path: '/identity', timeoutMs: 8000 })
+      if (res.status >= 200 && res.status < 300) {
+        const body = parseJson(res.text)
+        const result = obj(body?.result) ?? obj(body) ?? {}
+        displayName = str(result.name) ?? str(result.display_name) ?? str(result.username)
+      }
+    } catch {}
+    const finalBinding: Binding = { ...binding, ...(displayName ? { displayName } : {}) }
+    state.binding = finalBinding
+    return { ...finalBinding, userId: identity.userId }
   }
 
   private channel(b: Binding): State {

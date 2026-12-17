@@ -5,12 +5,13 @@ import { dirname } from 'node:path'
 export interface ConfirmedIdentity {
   userId: string
   conversationId: string
+  displayName?: string
   confirmedAt: number
 }
 
 export interface IdentityStore {
   get(accountId: string): ConfirmedIdentity | null
-  set(accountId: string, identity: { userId: string; conversationId: string }): void
+  set(accountId: string, identity: { userId: string; conversationId: string; displayName?: string }): void
   clear(accountId: string): void
 }
 
@@ -24,24 +25,37 @@ function sanitize(raw: unknown): RawMap {
     if (!o) continue
     const userId = typeof o.userId === 'string' ? o.userId.trim() : ''
     const conversationId = typeof o.conversationId === 'string' ? o.conversationId.trim() : ''
+    const displayName = typeof o.displayName === 'string' ? o.displayName.trim().slice(0, 120) : ''
     const confirmedAt = typeof o.confirmedAt === 'number' && Number.isFinite(o.confirmedAt) ? o.confirmedAt : Date.now()
     if (!id || !userId || !conversationId) continue
-    out[id] = { userId, conversationId, confirmedAt }
+    out[id] = { userId, conversationId, ...(displayName ? { displayName } : {}), confirmedAt }
   }
   return out
 }
 
-export function createMemoryIdentityStore(initial?: Record<string, { userId: string; conversationId: string }>): IdentityStore {
+export function createMemoryIdentityStore(
+  initial?: Record<string, { userId: string; conversationId: string; displayName?: string }>
+): IdentityStore {
   const map: RawMap = {}
   if (initial) {
     for (const [id, v] of Object.entries(initial)) {
-      map[id] = { userId: v.userId, conversationId: v.conversationId, confirmedAt: Date.now() }
+      map[id] = {
+        userId: v.userId,
+        conversationId: v.conversationId,
+        ...(v.displayName ? { displayName: v.displayName } : {}),
+        confirmedAt: Date.now()
+      }
     }
   }
   return {
     get: (accountId) => map[accountId] ?? null,
     set: (accountId, identity) => {
-      map[accountId] = { ...identity, confirmedAt: Date.now() }
+      map[accountId] = {
+        userId: identity.userId,
+        conversationId: identity.conversationId,
+        ...(identity.displayName ? { displayName: identity.displayName } : {}),
+        confirmedAt: Date.now()
+      }
     },
     clear: (accountId) => {
       delete map[accountId]
@@ -70,7 +84,12 @@ export function createFileIdentityStore(filePath: string): IdentityStore {
     get: (accountId) => read()[accountId] ?? null,
     set: (accountId, identity) => {
       const map = read()
-      map[accountId] = { ...identity, confirmedAt: Date.now() }
+      map[accountId] = {
+        userId: identity.userId,
+        conversationId: identity.conversationId,
+        ...(identity.displayName ? { displayName: identity.displayName } : {}),
+        confirmedAt: Date.now()
+      }
       write(map)
     },
     clear: (accountId) => {

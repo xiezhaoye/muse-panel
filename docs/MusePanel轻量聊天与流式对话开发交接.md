@@ -102,6 +102,12 @@ Muse Panel 现在**只有轻量聊天模式**：每列由主进程直连 Muse �
 - **测试**：新增 `tests/login-window.cjs`（隔离数据目录 + 拦截账号分区 https：未登录自动弹登录窗 → 模拟登录成功 `/api/auth/check` 返回 `viewer_id` → 登录窗自动关闭、主窗口保留，PASS）；`lightweightTransport` 新增连接失败/重试单测（旧 `sync` 无变化 vs `retry` 恢复在线与历史）。m1/M4 单测 **81/81**，M4 Electron 回归含 `login-window/p3/p3-unconnected/p1` 全部 PASS。
 - **M1 现场诊断**：修复后重新在 M1 打试用包 `/Applications/Muse Panel 试用.app`（显示名「Muse Panel 试用」，内部名仍 `Muse Panel` 以沿用现有登录目录，原 `/Applications/Muse Panel.app` 0.3.7 不动）。M1 上原 App 反馈的 `GATEWAY_WS_ERROR` 经只读自检复现：`/api/auth/check` 200、`/api/hatch/token` 200，但直连 `wss://hatch.metaaivm.com/v1/noise` 升级被服务端返回 401/1006（M4 同一账号同一 token 路径可 101 成功）；`curl` 经本机 mihomo 代理出口为 GCP IP，切换 5095 节点/本地代理仍 401，判断为 M1 当前代理/网络路由对 hatch WebSocket 的拦截，非 App 代码问题；界面已给出可读提示且「加载」可重试，网络恢复/换节点后即可连接。
 
+### 0.3.8 M1 试用反馈迭代（2026-12-17 晚）
+- **首次身份确认界面改为可读名称**：`transport.bind` 连接后读取网关 `GET /identity` 的 `result.name`（账号在 Muse 设置的身份名称）作为 `Binding.displayName`；身份确认条显示「Panel 账号名（如 Admin）+ Muse 身份：<name> + 会话 主聊天」，原始 `viewer_id` 只放在账号名的悬停提示里；新增说明文案「确认只会在本机记住该登录身份；以后登录身份变化会暂停发送并隔离旧会话，避免消息串号。不确认仍可查看内容，但不能在本列发送。」`lightweight-identities.json` 同步可选保存 `displayName`。
+- **旁聊列表不显示修复**：`sessions.list` 拉取在首次静默失败后旧实现不会再重试；现在每次打开会话菜单都强制刷新旁聊列表，失败清除缓存键并可点「重试」，菜单内显示「正在加载旁聊… / 加载旁聊列表失败 / 暂无旁聊」状态；M4 只读核对 Admin（`amvbknyek`）真实返回 21 个会话（1 主聊天 + 20 旁聊），对 20 个旁聊逐一读取 `/chat/history?...&session_id=` 均 200 有历史（2–5 条窗口），确认后端与解析正常，问题在前端列表拉取/刷新时机；现已每次打开菜单重新拉取并保留错误重试。
+- **M1 网络备注**：用户确认 M1 的 mihomo 中 `metaaivm.com` 已配置走 `Proxies`；我们的只读复测仍观察到 M1 直连/经代理对 `hatch.metaaivm.com` WebSocket 升级返回 401（M4 同账号可 101），判断与 mihomo 当前节点/链路出口有关（需换可用节点或让 Muse 相关域名走可握手线路）；App 已能正确提示并重试。
+- **测试**：m1/M4 单测 **81/81**；M4 Electron 回归（login-window/p1/p2/p3/p3-unconnected/chat/chat8/pages）全 PASS。
+
 ## 0.4 当前残留限制 / 未完成（Panel 侧，非本轮阻断）
 - **审批入口**：聊天列内审批提示「等待审批 · 请在 muse.ai 官方网页处理」，并提供「打开官方网页处理」按钮打开独立官方窗口人工处理（不自动审批、不嵌入聊天列）；仍无应用内审批决策 UI。
 - **真实异常与稳定性**：已实测底层连接断开/重连 8.6s 历史一致、半条回复强退重启补齐、多设备真实接收与归属、冷唤醒 12.5–13.4s、23.4 分钟持续观察（见 0.3.5）；未做物理断网（改用关闭底层 WebSocket 模拟）与 2 小时长测（用户要求不再追加长测）；真实发送后续仍需逐条授权（本轮 P2 授权范围内完成测试短消息）。

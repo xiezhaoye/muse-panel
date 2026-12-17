@@ -42,7 +42,13 @@ export interface ChatSessionInfo {
 }
 
 export type Target = { accountId: string; conversationId: string }
-export type Binding = Target & { epoch: number; /** 服务端核对到的稳定身份（可选，旧模拟通道可不填） */ userId?: string }
+export type Binding = Target & {
+  epoch: number
+  /** 服务端核对到的稳定身份（可选，旧模拟通道可不填） */
+  userId?: string
+  /** 账号在 Muse 设置的身份名称（/identity result.name，仅用于界面核对） */
+  displayName?: string
+}
 export type Connection = 'connecting' | 'online' | 'offline' | 'login-required' | 'unknown'
 
 export type AttachmentOption = { label: string; description?: string }
@@ -177,7 +183,7 @@ export interface ChatSnapshot {
   /** 身份确认状态：首次绑定待确认 / 已确认 / 与已确认基线不一致 */
   identityStatus?: 'pending' | 'confirmed' | 'mismatch'
   /** 待用户核对确认的身份（首次绑定或身份变化时的当前实际身份） */
-  identityPending?: { userId: string; conversationId: string }
+  identityPending?: { userId: string; conversationId: string; displayName?: string }
   /** 服务端未读数（chat.unread_count 返回；null/未定义表示尚未取得） */
   serverUnread?: number
   /** 服务端已读时间戳（seen_at_ms，仅用于界面对账） */

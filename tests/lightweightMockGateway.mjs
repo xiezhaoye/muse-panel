@@ -39,6 +39,7 @@ export function httpBytes(bytes, contentType = 'application/octet-stream', statu
 export class MockGatewayHub {
   constructor() {
     this.identities = new Map()
+    this.identityDisplayNames = new Map()
     this.histories = new Map()
     this.sessionIds = new Map()
     this.subscriptions = new Map() // accountId -> Set
@@ -83,6 +84,9 @@ export class MockGatewayHub {
   }
   setIdentity(accountId, identity) {
     this.identities.set(accountId, identity)
+  }
+  setIdentityDisplayName(accountId, name) {
+    this.identityDisplayNames.set(accountId, name)
   }
   sessionId(accountId) {
     return this.sessionIds.get(accountId) ?? 'sess-main'
@@ -315,6 +319,10 @@ export class MockGatewayClient {
           chat_events: events
         }
       })
+    }
+    if (path === '/identity') {
+      const name = this.hub.identityDisplayNames.get(this.accountId)
+      return httpJson({ ok: true, result: name ? { name, name_set: true } : {} })
     }
     if (path === '/chat/unread-count') {
       this.hub.unreadRequests.push({ accountId: this.accountId })
