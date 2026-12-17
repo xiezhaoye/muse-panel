@@ -61,34 +61,53 @@ Muse Panel 现在**只有轻量聊天模式**：每列由主进程直连 Muse �
 - `LightweightChatTransport.send`：附件解码后 ≤8MB 仍走原有 `{type:'image'|'file', data_base64}`（既有真实路径不变）；>8MB 时先 `POST /fs/write` 按 256KB 原始字节分块上传（首块 `overwrite:true, append:false, create_parent:true`，后续 `append:true`；带 `/` 路径 400 时退回相对路径），再以 `{type:'file_ref', mime_type, path, filename}` 提交 `/chat/stream`。上传失败发出 `send.failed`，本地标 `failed-before-submit`，**不会调用 `/chat/stream`**。
 - **验证**：`node --test tests/*.test.mjs` **70/70**（大附件新增 3 项：分块/overwrite/append/file_ref、上传失败不提交、25MB/50MB 限制；另 1 项真实选项 widget 提取）；`tsc --noEmit`、`electron-vite build` 通过。**真实 `/fs/write` 未实测**（会写入账号 VM workspace，需用户授权；协议来自参考实现 `protocol_muse.rs` 的 `/fs/write`），≤8MB 小附件仍走之前真实验证过的内联路径。已知限制：无上传进度条、不清理失败残留的 `workspace/user/files/` 文件、未做断点续传。
 
+### 0.3.4 第二批功能（2026-12-17 晚，第二轮）
+- **首次身份绑定确认 UI（`identityStore.ts` + manager + 列顶提示条）**：首次连接显示登录身份 `viewer_id`（缩略显示、悬停完整）与会话，点击「确认绑定」前禁止发送（`请先核对并确认当前登录身份绑定后再发送`）；确认后写入 `userData/lightweight-identities.json`（0600，`{userId,conversationId:'main',confirmedAt}`）。之后登录身份变化/主会话变化会阻塞发送、清空隔离旧会话并显示红条「核对无误，绑定新身份」，确认后更新基线并恢复。切到旁聊不会触发身份不一致。删除账号会清理该账号基线。
+- **审批独立官方窗口**：列顶审批条新增「打开官方网页处理」按钮 → 主进程 `account:openOfficial` 打开该账号独立 BrowserWindow（同一 `persist:muse-<id>` 分区、沙箱、无预加载脚本、不自动审批、不嵌入聊天列）；关闭窗口后自动触发一次只读 `sync` 核对历史。
+- **协议风险（RV challenge）**：握手返回 `GATEWAY_RV_CHALLENGE_UNSUPPORTED` 时停止自动重连并在列内明确提示「云端会话要求恢复挑战（RV challenge），当前轻量通道暂不支持；请在官方网页处理或联系支持」。
+- **服务端未读/已读**：
+  - 只读 `chat.unread_count`（`GET /chat/unread-count`）真实响应 `{ok:true,result:{seen_at_ms,thread_id,unread_count}}`；`syncInternal` 同步主会话未读到快照 `serverUnread/serverUnreadSeenAt`；
+  - `chat.mark_seen`（`POST /api/chat/{thread_id}/seen`，body `{}`，`thread_id` 取 `unread_count.thread_id`，旁聊用会话 id）在列可见且最新消息变化时调用，成功后本地未读清零并更新会话列表未读数；分组提醒优先使用 `serverUnread`，否则退回本地锚点推导。
+  - **真实只读已验证**：`unread_count` 返回 `unread_count:1`、`seen_at_ms` 为数字；`mark_seen` 为写操作，**仅 mock 验证未真实调用**。
+- **多会话 / 旁聊（session_id）**：
+  - `sessions.list`（`GET /api/session/list?include_peer_sidechats=true`）真实响应 `result.sessions[{session_id,title,is_primary,is_thread,unread_count,pinned,archived,updated_at_ms,...}]`；M4 真实 Bob 返回 3 个会话（1 主聊天 + 2 旁聊）。
+  - 旁聊读取：`GET /chat/history?...&session_id=<sid>`（真实只读返回 4 条事件、`channel:"all"`）；订阅：`POST /chat/subscribe` body `{delta_stream:true, session_id:<sid>}`（真实只读 ack `session_id` 等于旁聊 id、`subscribed:true`）；发送：`/chat/stream` body 带 `session_id`；主聊天路径保持原样（不带 session_id、订阅 body `{}`）。
+  - 新建旁聊：`POST /session/start` body `{method:'/api/session/start', params:{origin:'fresh', lifecycle:'persistent'}}`，取 `session_id` 后可选 `POST /session/rename {session_id,title}`（协议来自站点 JS 方法表与参考实现，**仅 mock 验证，未真实创建会话**）。
+  - UI：聊天列顶部会话切换按钮 + 下拉菜单（主聊天/旁聊 + 未读数）与「＋ 新建旁聊」；草稿按账号 + 会话隔离（主会话沿用原账号键，旁聊键 `accountId::sessionId`）；进行中回复或未确认发送/有待发附件时禁止切换（服务端后台工具/审批允许切换后靠历史核对）。
+  - **真实只读验证（Bob）**：会话列表 3 个、切换旁聊 online、4 条消息、切回主聊天成功，`streamSeen` 零写调用 → `SESSIONS/UNREAD REAL PASS`。
+- **卡片类型扩展**：`citation` / `internal_link_action_card`（connector）/未知 widget 提取 `subtitle`、兜底标题（`reply_to_text`/`fallback_text`）与外部 `link`（仅 http/https，主进程 `shell:openExternal` 校验后打开，渲染层不直接加载）；真实选项 widget 之前已支持；复杂原生专用交互协议仍未复刻。
+- **UI 断言补充**：新增 `tests/p3.cjs`（模拟演练合成资源：Markdown 预览+复制+下载写盘、图片预览灯箱、选项点击发送、审批条独立官方入口按钮）与 `tests/p3-unconnected.cjs`（轻量通道关闭时「尚未连接」+原因+加载按钮）；模拟演练通道支持「演示资源/选项/审批」触发与 `fetchResource` 合成数据（仅演练，不触真实账号）。Markdown 复制此前已由 `tests/p1.cjs` 覆盖。
+- **README 更新**：`README.md` / `README.en.md` 重写为当前轻量聊天固定模式（功能、会话/休眠、限制、数据隐私、首次身份确认、测试命令），移除内存模式/网页模式/状态总览/固定页面等旧描述。
+- **测试**：m1 与 M4 `tsc --noEmit`、`node --test tests/*.test.mjs` **78/78**；M4 `electron-vite build` 通过；Electron 回归 `p1 / p2 / p3 / p3-unconnected / chat / chat8 / pages` 全部 PASS。真实只读验证：`RESOURCE REAL PASS`（生成物 `/fs/raw` 1910 字节）、`SESSIONS/UNREAD REAL PASS`（未读/会话列表/旁聊只读切换，零写入）。
+
 ## 0.4 当前残留限制 / 未完成（Panel 侧，非本轮阻断）
-- **审批入口**：因用户要求移除网页聊天模式，聊天列内审批只提示「请在 muse.ai 官方网页处理」，应用内不再有完整网页按钮；审批需用户自行在官方网页操作（若后续要恢复应用内审批，需要单独设计独立窗口/恢复入口）。
+- **审批入口**：聊天列内审批提示「等待审批 · 请在 muse.ai 官方网页处理」，并提供「打开官方网页处理」按钮打开独立官方窗口人工处理（不自动审批、不嵌入聊天列）；仍无应用内审批决策 UI。
 - **真实异常与稳定性**：真实断网/重连（重连后历史不重不漏）、VM 冷唤醒耗时/提示、半条回复后重启、多设备并发归属尚未真机复测；真实消息发送仍需逐条用户授权。
 - **附件大文件**：>8MB 已改为 `/fs/write` 分块上传 + `file_ref`（见 0.3.3，仅模拟验证；真实写入待授权）；单个 25MB/总计 50MB；无进度条/断点续传。
 - **生成物预览/下载已实现**（见 0.3.2）：图片/Markdown/文件卡片预览与下载；剩余：复杂 presentation/widget 专用交互、>25MB 流式下载、缩略图路由未使用。
-- **旁聊/多会话**：仅 `main` 会话；`session_id` 多会话未接入。
-- **首次身份绑定确认 UI**：当前以首次成功绑定为基线，无独立确认弹窗。
-- **未读接入服务端**：仍是快照+已读锚点推导；`chat.mark_seen`/`chat.unread_count` 未接入。
+- **旁聊/多会话**：已接入主聊天 + 旁聊列表、切换、新建与按会话收发（见 0.3.4）；新建旁聊/已读标记真实写入待授权验证；不展示/管理归档、置顶、重命名/删除旁聊（仅解析字段）。
+- **首次身份绑定确认 UI**：已实现列顶确认条与持久化基线（见 0.3.4）。
+- **未读接入服务端**：已接入 `chat.unread_count`（真实只读验证）与 `chat.mark_seen`（mock 验证，真实写入未调用）；分组提醒优先服务端未读。
 - **设备/推送**：`node_id` 已按账号持久化，但服务端设备注册/推送影响未实测。
-- **长测与完整验收报告**：M4 只做了缩短采样（非 60s+5min、30 分钟/2 小时）；验收报告/README（目前 README 仍描述旧网页/内存模式/状态总览）待更新；未推送、未发布正式 App。
-- **协议风险**：confidential / RV challenge 信封当前明确报错 `GATEWAY_RV_CHALLENGE_UNSUPPORTED`，需跟踪站点升级。
+- **长测与完整验收报告**：M4 只做了缩短采样（非 60s+5min、30 分钟/2 小时）；README 已更新（见 0.3.4），完整验收报告/版本号/构建/推送/发布正式 App 待用户明确授权。
+- **协议风险**：confidential / RV challenge 信封明确报错 `GATEWAY_RV_CHALLENGE_UNSUPPORTED` 并停止自动重试（见 0.3.4）；仍不支持该握手，需跟踪站点升级。
 
 ### 0.4.1 全部待办总表（2026-12-17 整理）
 
 **A. Muse Panel（当前仓库，按优先级）**
 1. ~~生成物真实预览/下载~~（2026-12-17 完成，见 0.3.2：`GET /fs/raw/` 真实预览与下载，图片/Markdown/文件卡片）。
 2. ~~附件大文件~~（2026-12-17 实现：>8MB 走 `file_ref` + `/fs/write` 分块上传，上限单个 25MB/总计 50MB；仅 mock 验证，真实 `/fs/write` 待授权实测，见 0.3.3）。
-3. 复杂 presentation/widget 交互：通用 `options/choices/buttons/actions/...`（含真实 `widgets` kind=option 的嵌套 `data.options`，标题取 `reply_to_text`）已解析并按选项文字发送普通消息；专用交互协议（experience/widget_element、地图、购物、日程等）未完整复刻。
-4. 审批：网页聊天模式已移除，列内只提示「请在 muse.ai 官方网页处理」并显示等待审批；需决定/实现应用内独立审批入口或保持仅提示。
-5. 旁聊/多会话：支持 `session_id` 多会话（当前仅主会话 `main`）。
-6. 首次身份绑定确认 UI：当前以首次成功绑定为基线，无用户确认弹窗。
-7. 服务端未读：接入 `chat.mark_seen` / `chat.unread_count`（当前本地锚点推导）。
+3. 复杂 presentation/widget 交互（部分完成，见 0.3.4）：通用 `options/choices/buttons/actions/...`、真实 `kind:option` 嵌套 `data.options`、`subtitle`/兜底标题与外部 `link`（citation/connector）已支持并按选项文字发送普通消息；专用交互协议（experience/widget_element、地图、购物、日程等）仍未完整复刻。
+4. ~~审批入口~~（2026-12-17 完成：列顶审批条「打开官方网页处理」→ 账号独立官方窗口人工处理，不自动审批；见 0.3.4）。
+5. ~~旁聊/多会话~~（2026-12-17 完成主聊天+旁聊列表/切换/新建/按会话收发；真实只读切换验证通过，新建与已读写入 mock 验证；见 0.3.4）。
+6. ~~首次身份绑定确认 UI~~（2026-12-17 完成：确认条 + `lightweight-identities.json` 基线 + 身份变化隔离；见 0.3.4）。
+7. ~~服务端未读~~（2026-12-17 完成：`chat.unread_count` 真实只读验证、`chat.mark_seen` mock 验证并接入可见已读与提醒；见 0.3.4）。
 8. 设备/推送：`node_id` 已按账号持久化；服务端设备注册/推送影响未实测。
-9. 协议风险：confidential / RV challenge 信封当前报 `GATEWAY_RV_CHALLENGE_UNSUPPORTED`，需跟踪站点升级并评估支持/降级。
+9. 协议风险：confidential / RV challenge 信封明确报错并停止自动重试（见 0.3.4）；仍不支持该握手，需跟踪站点升级并评估支持/降级。
 10. 真实异常与稳定性：真实断网/重连（历史不重不漏）、VM 冷唤醒耗时/提示、半条回复重启、多设备并发归属、真实「接收消息」场景；真实发送需逐条用户授权。
 11. 可选长测：60s+5min、30 分钟/2 小时内存/稳定性观察（M4 已做完缩短 A–E，验收已结束；非阻断）。
-12. 文档/发布：README.md / README.en.md 仍描述旧的网页模式、内存模式、状态总览；最终验收报告/版本号/构建/推送/发布需用户明确授权（本轮全部提交本地未推送）。
-13. 可选测试补充：未连接页、选项点击、Markdown 复制等 UI 的 Electron 断言（当前有单测/部分 p1 覆盖）。
+12. 文档/发布：~~README 已更新为当前轻量聊天现状~~（见 0.3.4）；最终验收报告/版本号/构建/推送/发布仍需用户明确授权（本轮全部提交本地未推送）。
+13. ~~可选测试补充~~（2026-12-17 新增 `tests/p3.cjs`、`tests/p3-unconnected.cjs`，覆盖未连接页、选项点击、生成物预览/下载/复制/灯箱、审批条入口；Markdown 复制已有 p1 覆盖）。
 
 **B. Muse Bridge（下一个新 session；仓库 `~/project/muse-bridge`，本轮未改）**
 见该仓 `待办.md` / `交接.md`：真实多轮 3 轮发送验收（需授权）、真实 taskId v2 流程、指挥官侧看守/自动补发适配 v2、执行者侧规则下发、`read all:true` 超长历史懒加载、时间精确 ISO 来源、内存口径/自带 Chromium/并行发送/失败标记真实形态/M4 重启钥匙串、附件多模态不支持、旧签名模块与旧 scheduler/测试归档清理；以及基于 Panel 真实轻量能力评估 Bridge chat/watch/增量游标/历史核对改造范围。
@@ -101,7 +120,7 @@ Muse Panel 现在**只有轻量聊天模式**：每列由主进程直连 Muse �
 - 真实验收/内存：`149aed7`（M1 唤醒只读 7/8 PASS）；`370ce85`（测试统一 M4 约定）；`c4fff3d`（M1 A–E 初步）；`2bbd939`（M4 部署记录）；`5d8b2a8`（M4 7/8 只读 PASS + M4 A–E 真实结果及原始数据）；`1051c31`（M4 验收结束）。
 - P1/UI：`8e28ccc`（P1 体验+界面改版）；`e14bce7`（加号附件/隐藏归属/气泡灰）；`16a0f09`（发送/生成用户状态动效）；`78d5488`（轻量列额度自动刷新）；`bae9fb5`（状态总览移除/顶部搜索/在线圆点）；`f0f4edb`（固定轻量模式+设置精简）；`711d5af`（新账号登录窗口/菜单设置加宽/移除固定页面）；`1f332f3`（登录自动检测/重置日期只读）；`aff9b97`（设置内存列表/右键复制引用/重置统一时间）。
 - 文档提交：`00fa2b3`、`59174a0`、`d0044aa`、`1fca2b3`、`ee4737c`、`0b76c54`、`7782995`、`af956a9`、`78a5884` 等（对应上述功能的交接/说明更新）。
-- 本轮新增：`6db2d40`（生成物真实预览/下载：`media.ts`、`/fs/raw`、IPC、聊天列预览/下载、66 项测试、真实只读 `RESOURCE REAL PASS`）；其后提交（大附件 `/fs/write` 分块上传 + `file_ref`，69 项测试，仅 mock 验证）见 `git log`。
+- 本轮新增：`6db2d40`（生成物真实预览/下载：`media.ts`、`/fs/raw`、IPC、聊天列预览/下载、66 项测试、真实只读 `RESOURCE REAL PASS`）；`9e41620`（大附件 `/fs/write` 分块上传 + `file_ref`，仅 mock 验证）；`d258db4`（真实选项 widget 提取）；其后提交（首次身份绑定确认、审批独立官方窗口、RV challenge 处理、服务端未读、多会话/旁聊、卡片链接、README 与 p3 测试）见 `git log`。
 
 ### 0.6 下一步（跨 session 计划）
 1. **新 session：改造 Muse Bridge**（Panel 本轮不再动；Bridge 仓库在 `~/project/muse-bridge`，其交接/架构/待办/错题本在仓库根部；本轮未改 Bridge）。

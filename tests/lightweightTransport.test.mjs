@@ -7,6 +7,7 @@ import { ChatSession } from '../src/main/chat/session.ts'
 import { LightweightChatTransport, CACHE_LIMITS } from '../src/main/chat/lightweight/transport.ts'
 import { MockChatTransport } from '../src/main/chat/mock.ts'
 import { MockGatewayHub, bytesOf, splitBytes, ndjson, httpJson } from './lightweightMockGateway.mjs'
+import { createMemoryIdentityStore } from '../src/main/chat/identityStore.ts'
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms))
 async function waitFor(fn, ms = 1200, step = 5) {
@@ -1056,6 +1057,248 @@ test('附件限制：单个 25MB / 总计 50MB / 最多 5 个', async () => {
   })
   assert.equal(overTotal.ok, false)
   assert.match(overTotal.error || '', /50MB/)
+  manager.dispose()
+  transport.dispose()
+})
+
+test('首次身份绑定确认：未确认前禁止发送，确认后写入基线并允许发送', async () => {
+  const hub = new MockGatewayHub()
+  const identityStore = createMemoryIdentityStore()
+  const transport = new LightweightChatTransport({
+    identityProvider: (id) => hub.identity(id),
+    createGateway: (id) => hub.createClient(id),
+    reconnectDelayMs: 12,
+    reconnectMaxDelayMs: 18,
+    log: () => {}
+  })
+  const manager = new ChatManager({
+    channel: () => 'lightweight',
+    createTransport: () => transport,
+    onSnapshot: () => {},
+    identityStore,
+    requireIdentityConfirm: true
+  })
+  await manager.setVisible('bob', true)
+  await waitFor(() => manager.snapshot('bob').available && manager.snapshot('bob').connection === 'online')
+  let snap = manager.snapshot('bob')
+  assert.equal(snap.identityStatus, 'pending')
+  assert.deepEqual(snap.identityPending, { userId: 'owner-bob', conversationId: 'main' })
+  assert.equal(identityStore.get('bob'), null)
+  const denied = await manager.send('bob', '确认前发送')
+  assert.equal(denied.ok, false)
+  assert.match(denied.error || '', /确认.*身份/)
+  assert.equal(hub.streamRequests.length, 0, '未确认身份不应调用 chat/stream')
+  const confirmed = await manager.confirmIdentity('bob')
+  assert.equal(confirmed.identityStatus, 'confirmed')
+  assert.equal(confirmed.identityPending, undefined)
+  assert.equal(identityStore.get('bob')?.userId, 'owner-bob')
+  assert.equal(identityStore.get('bob')?.conversationId, 'main')
+  const sent = await manager.send('bob', '确认后发送')
+  assert.equal(sent.ok, true)
+  assert.equal(hub.streamRequests.length, 1)
+  manager.dispose()
+  transport.dispose()
+})
+
+test('身份变化与已确认基线不一致：阻塞、隔离旧数据，确认新身份后恢复', async () => {
+  const hub = new MockGatewayHub()
+  hub.setHistory('bob', [historyEvent('message.user', 'old-u1', '旧身份消息', 1)])
+  const identityStore = createMemoryIdentityStore({ bob: { userId: 'owner-bob', conversationId: 'main' } })
+  const transport = new LightweightChatTransport({
+    identityProvider: (id) => hub.identity(id),
+    createGateway: (id) => hub.createClient(id),
+    reconnectDelayMs: 12,
+    reconnectMaxDelayMs: 18,
+    log: () => {}
+  })
+  const manager = new ChatManager({
+    channel: () => 'lightweight',
+    createTransport: () => transport,
+    onSnapshot: () => {},
+    identityStore,
+    requireIdentityConfirm: true
+  })
+  await manager.setVisible('bob', true)
+  await waitFor(() => manager.snapshot('bob').available && manager.snapshot('bob').messages.length === 1)
+  assert.equal(manager.snapshot('bob').identityStatus, 'confirmed')
+  // 暂停后分区改登他人，再恢复连接
+  await manager.setVisible('bob', false)
+  await wait(20)
+  hub.setIdentity('bob', { userId: 'owner-other', conversationId: 'main' })
+  hub.setHistory('bob', [historyEvent('message.user', 'new-u1', '新身份消息', 1)])
+  await manager.setVisible('bob', true)
+  await waitFor(() => manager.snapshot('bob').identityStatus === 'mismatch')
+  const blocked = manager.snapshot('bob')
+  assert.equal(blocked.available, false)
+  assert.match(blocked.reason || blocked.error || '', /IDENTITY_MISMATCH/)
+  assert.equal(blocked.messages.length, 0, '旧身份消息不应带入新身份')
+  assert.deepEqual(blocked.identityPending, { userId: 'owner-other', conversationId: 'main' })
+  const sent = await manager.send('bob', '改登后发送')
+  assert.equal(sent.ok, false)
+  assert.equal(hub.streamRequests.length, 0)
+  const confirmed = await manager.confirmIdentity('bob')
+  assert.equal(confirmed.identityStatus, 'confirmed')
+  assert.equal(confirmed.available, true)
+  assert.equal(confirmed.identity, 'owner-other')
+  await waitFor(() => manager.snapshot('bob').messages.some((m) => m.messageId === 'new-u1'))
+  const after = manager.snapshot('bob')
+  assert.ok(!after.messages.some((m) => m.messageId === 'old-u1'), '旧身份消息不应出现在新会话')
+  assert.equal(identityStore.get('bob')?.userId, 'owner-other')
+  manager.dispose()
+  transport.dispose()
+})
+
+test('协议风险：RV challenge 明确报错且不反复重试', async () => {
+  let connects = 0
+  const transport = new LightweightChatTransport({
+    identityProvider: () => ({ userId: 'owner-bob', conversationId: 'main' }),
+    createGateway: () => ({
+      onClose: null,
+      async connect() {
+        connects++
+        throw new Error('GATEWAY_RV_CHALLENGE_UNSUPPORTED:required')
+      },
+      close() {},
+      async http() {
+        throw new Error('GATEWAY_NOT_CONNECTED')
+      },
+      async openStream() {
+        throw new Error('GATEWAY_NOT_CONNECTED')
+      }
+    }),
+    reconnectDelayMs: 10,
+    reconnectMaxDelayMs: 15,
+    log: () => {}
+  })
+  const manager = new ChatManager({ channel: () => 'lightweight', createTransport: () => transport, onSnapshot: () => {} })
+  await manager.setVisible('bob', true)
+  await waitFor(() => /恢复挑战/.test(manager.snapshot('bob').reason || manager.snapshot('bob').error || ''))
+  const snap = manager.snapshot('bob')
+  assert.match(snap.reason || '', /恢复挑战/)
+  assert.equal(connects, 1)
+  manager.dispose()
+  transport.dispose()
+})
+
+test('服务端未读：同步读取 chat.unread_count，markSeen 调 chat.mark_seen 并清零，refreshUnread 可刷新', async () => {
+  const { hub, transport, manager } = setup()
+  hub.setUnread('bob', 2, 'thread-bob-123')
+  await manager.setVisible('bob', true)
+  await waitFor(() => manager.snapshot('bob').available && manager.snapshot('bob').serverUnread === 2)
+  let snap = manager.snapshot('bob')
+  assert.equal(snap.serverUnread, 2)
+  assert.equal(snap.serverUnreadSeenAt, 1234)
+  assert.ok(hub.unreadRequests.length >= 1)
+  const afterSeen = await manager.markSeen('bob')
+  assert.equal(afterSeen.serverUnread, 0)
+  assert.equal(hub.seenRequests.length, 1)
+  assert.equal(hub.seenRequests[0].threadId, 'thread-bob-123')
+  assert.equal(hub.seenRequests[0].accountId, 'bob')
+  assert.deepEqual(hub.seenRequests[0].body, {})
+  hub.setUnread('bob', 3, 'thread-bob-123')
+  snap = await manager.refreshUnread('bob')
+  assert.equal(snap.serverUnread, 3)
+  // 确保未触发任何发送
+  assert.equal(hub.streamRequests.length, 0)
+  manager.dispose()
+  transport.dispose()
+})
+
+test('多会话/旁聊：列表、切换、按 session_id 读写、发送带 session_id、新建旁聊、进行中阻止切换', async () => {
+  const { hub, transport, manager } = setup()
+  hub.setHistory('bob', [historyEvent('message.user', 'main-u1', '主聊天消息', 1)])
+  hub.addSideSession('bob', { sessionId: 'side-1', title: '旁聊一号', unreadCount: 2 })
+  hub.setSessionHistory('bob', 'side-1', [historyEvent('message.user', 'side-u1', '旁聊消息', 1)])
+  await manager.setVisible('bob', true)
+  await waitFor(() => manager.snapshot('bob').available && manager.snapshot('bob').messages.some((m) => m.messageId === 'main-u1'))
+
+  // 会话列表
+  const listed = await manager.listSessions('bob')
+  assert.ok(listed.sessions?.length === 2)
+  assert.equal(listed.sessions[0].isPrimary, true)
+  assert.equal(listed.sessions[0].sessionId, 'sess-main')
+  assert.equal(listed.sessions[1].sessionId, 'side-1')
+  assert.equal(listed.sessions[1].title, '旁聊一号')
+  assert.equal(listed.sessions[1].unreadCount, 2)
+
+  // 切换到旁聊：历史按 session_id 读取，订阅携带 session_id
+  const sw = await manager.switchSession('bob', 'side-1')
+  assert.equal(sw.ok, true)
+  assert.equal(sw.snapshot.conversationId, 'side-1')
+  await waitFor(() => manager.snapshot('bob').messages.some((m) => m.messageId === 'side-u1'))
+  const sideSnap = manager.snapshot('bob')
+  assert.ok(!sideSnap.messages.some((m) => m.messageId === 'main-u1'))
+  assert.ok(hub.historyRequests.some((r) => r.sessionId === 'side-1'))
+  assert.ok(hub.subscribeRequests.some((r) => r.body?.session_id === 'side-1'))
+
+  // 旁聊内发送：/chat/stream 携带 session_id
+  const sent = await manager.send('bob', '旁聊里的回复')
+  assert.equal(sent.ok, true)
+  assert.equal(hub.streamRequests.at(-1).body.session_id, 'side-1')
+
+  // 切回主聊天：不带 session_id
+  const back = await manager.switchSession('bob', 'main')
+  assert.equal(back.ok, true)
+  assert.equal(back.snapshot.conversationId, 'main')
+  await waitFor(() => manager.snapshot('bob').messages.some((m) => m.messageId === 'main-u1'))
+  assert.ok(!manager.snapshot('bob').messages.some((m) => m.messageId === 'side-u1'))
+  const lastMainHist = [...hub.historyRequests].reverse().find((r) => !r.sessionId)
+  assert.ok(lastMainHist)
+
+  // 新建旁聊：session.start 协议 + rename + 自动切换
+  const created = await manager.createSession('bob', '新旁聊')
+  assert.equal(created.ok, true)
+  assert.equal(hub.sessionStartRequests.length, 1)
+  assert.deepEqual(hub.sessionStartRequests[0].body, {
+    method: '/api/session/start',
+    params: { origin: 'fresh', lifecycle: 'persistent' }
+  })
+  assert.equal(hub.sessionRenameRequests.at(-1).body.title, '新旁聊')
+  assert.equal(created.snapshot.conversationId, 'side-new-1')
+  assert.ok(created.snapshot.sessions?.some((x) => x.sessionId === 'side-new-1' && x.title === '新旁聊'))
+
+  // 进行中（流式回复未结束）阻止切换
+  hub.pushSessionEvent('bob', 'side-new-1', 'delta.message_start', { message_id: 'm-stream', reply_to_message_id: 'u-x' })
+  await waitFor(() => manager.snapshot('bob').messages.some((m) => m.messageId === 'm-stream' && !m.ended))
+  const blocked = await manager.switchSession('bob', 'main')
+  assert.equal(blocked.ok, false)
+  assert.match(blocked.error || '', /进行中/)
+  assert.equal(blocked.snapshot.conversationId, 'side-new-1')
+  hub.pushSessionEvent('bob', 'side-new-1', 'delta.message_done', { message_id: 'm-stream', status: 'completed' })
+  await waitFor(() => manager.snapshot('bob').messages.find((m) => m.messageId === 'm-stream')?.ended === true)
+  const okSwitch = await manager.switchSession('bob', 'main')
+  assert.equal(okSwitch.ok, true)
+  manager.dispose()
+  transport.dispose()
+})
+
+test('多会话与已确认身份基线：切到旁聊不触发身份不一致', async () => {
+  const hub = new MockGatewayHub()
+  hub.addSideSession('bob', { sessionId: 'side-1', title: '旁聊' })
+  hub.setSessionHistory('bob', 'side-1', [historyEvent('message.user', 'side-u1', '旁聊消息', 1)])
+  const identityStore = createMemoryIdentityStore({ bob: { userId: 'owner-bob', conversationId: 'main' } })
+  const transport = new LightweightChatTransport({
+    identityProvider: (id) => hub.identity(id),
+    createGateway: (id) => hub.createClient(id),
+    reconnectDelayMs: 12,
+    reconnectMaxDelayMs: 18,
+    log: () => {}
+  })
+  const manager = new ChatManager({
+    channel: () => 'lightweight',
+    createTransport: () => transport,
+    onSnapshot: () => {},
+    identityStore,
+    requireIdentityConfirm: true
+  })
+  await manager.setVisible('bob', true)
+  await waitFor(() => manager.snapshot('bob').available && manager.snapshot('bob').connection === 'online')
+  assert.equal(manager.snapshot('bob').identityStatus, 'confirmed')
+  const sw = await manager.switchSession('bob', 'side-1')
+  assert.equal(sw.ok, true)
+  assert.equal(sw.snapshot.identityStatus, 'confirmed')
+  assert.equal(sw.snapshot.available, true)
+  await waitFor(() => manager.snapshot('bob').messages.some((m) => m.messageId === 'side-u1'))
   manager.dispose()
   transport.dispose()
 })

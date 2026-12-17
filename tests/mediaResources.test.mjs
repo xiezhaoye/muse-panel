@@ -125,3 +125,64 @@ test('真实选项 widget：widgets 中 kind=option 提取嵌套 data.options �
   assert.equal(out[0].title, '请选择处理方式')
   assert.deepEqual(out[0].options, [{ label: '装进 PATH' }, { label: '先不装' }])
 })
+
+test('真实卡片类型：citation/connector/未知 widget 提取链接、副标题与兜底标题', () => {
+  const citation = attachmentsFrom([
+    {
+      resources: [
+        {
+          kind: 'citation',
+          label: '苹果国行AI正式上线！',
+          metadata: '{"site_name":"sina"}',
+          mime_type: null,
+          uri: 'https://cj.sina.com.cn/articles/view/123'
+        }
+      ]
+    }
+  ])
+  assert.equal(citation.length, 1)
+  assert.equal(citation[0].kind, 'card')
+  assert.equal(citation[0].title, '苹果国行AI正式上线！')
+  assert.equal(citation[0].host, 'cj.sina.com.cn')
+  assert.equal(citation[0].link, 'https://cj.sina.com.cn/articles/view/123')
+
+  const connector = attachmentsFrom([
+    {
+      widgets: [
+        {
+          kind: 'internal_link_action_card',
+          data: {
+            data: { connector_id: 'gmail', url: 'https://agent.meta.ai/connectors/connect/gmail' },
+            fallback_text: '连接 Gmail',
+            image_url: 'https://example.com/icon.png',
+            subtitle: '连接器',
+            title: 'Gmail',
+            type: 'connector'
+          }
+        }
+      ]
+    }
+  ])
+  assert.equal(connector.length, 1)
+  assert.equal(connector[0].kind, 'card')
+  assert.equal(connector[0].title, 'Gmail')
+  assert.equal(connector[0].subtitle, '连接器')
+  assert.equal(connector[0].link, 'https://agent.meta.ai/connectors/connect/gmail')
+
+  const unknownWidget = attachmentsFrom([
+    {
+      widgets: [
+        {
+          kind: 'widget_element',
+          data: { widget_type: 'map', title: '' },
+          fallback_text: '地图组件：查看附近结果',
+          reply_to_text: ''
+        }
+      ]
+    }
+  ])
+  assert.equal(unknownWidget.length, 1)
+  assert.equal(unknownWidget[0].kind, 'card')
+  assert.equal(unknownWidget[0].title, '地图组件：查看附近结果')
+  assert.equal(unknownWidget[0].link, undefined)
+})

@@ -35,9 +35,11 @@ const api = {
   usageQueueState: (): Promise<Record<string, 'queued' | 'running' | 'idle'>> => ipcRenderer.invoke('usage:queueState'),
   clearAccountData: (id: string) => ipcRenderer.invoke('account:clearData', id),
   openLogin: (id: string): Promise<void> => ipcRenderer.invoke('account:openLogin', id),
+  openOfficial: (id: string): Promise<void> => ipcRenderer.invoke('account:openOfficial', id),
   confirm: (message: string) => ipcRenderer.invoke('dialog:confirm', message),
   copyText: (text: string): Promise<boolean> => ipcRenderer.invoke('clipboard:writeText', text),
   notify: (title: string, body: string) => ipcRenderer.send('notify', title, body),
+  openExternal: (url: string): Promise<boolean> => ipcRenderer.invoke('shell:openExternal', url),
   setTrafficLights: (visible: boolean) => ipcRenderer.send('window:trafficLights', visible),
   // 轻量聊天（P0-B）：只暴露普通数据操作，不开放任意脚本或凭据
   chat: {
@@ -51,6 +53,20 @@ const api = {
     removeAttachment: (id: string, attachmentId: string): Promise<ChatSnapshot> => ipcRenderer.invoke('chat:removeAttachment', id, attachmentId),
     sync: (id: string): Promise<ChatSnapshot> => ipcRenderer.invoke('chat:sync', id),
     verify: (id: string, sendId: string): Promise<ChatSnapshot> => ipcRenderer.invoke('chat:verify', id, sendId),
+    confirmIdentity: (id: string): Promise<ChatSnapshot> => ipcRenderer.invoke('chat:confirmIdentity', id),
+    markSeen: (id: string): Promise<ChatSnapshot> => ipcRenderer.invoke('chat:markSeen', id),
+    refreshUnread: (id: string): Promise<ChatSnapshot> => ipcRenderer.invoke('chat:refreshUnread', id),
+    sessions: (id: string): Promise<ChatSnapshot> => ipcRenderer.invoke('chat:sessions', id),
+    switchSession: (
+      id: string,
+      conversationId: string
+    ): Promise<{ ok: boolean; error?: string; snapshot: ChatSnapshot }> =>
+      ipcRenderer.invoke('chat:switchSession', id, conversationId),
+    createSession: (
+      id: string,
+      title?: string
+    ): Promise<{ ok: boolean; error?: string; snapshot: ChatSnapshot }> =>
+      ipcRenderer.invoke('chat:createSession', id, title),
     older: (id: string): Promise<ChatSnapshot> => ipcRenderer.invoke('chat:older', id),
     search: (query: string, limit?: number): Promise<ChatSearchHit[]> => ipcRenderer.invoke('chat:search', query, limit),
     resourceText: (

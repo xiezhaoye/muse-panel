@@ -53,6 +53,17 @@ export class MockGatewayHub {
     this.fsWriteRequests = []
     this.fsWriteHandler = null
     this.uploadedFiles = new Map() // path -> Buffer
+    this.unreadCounts = new Map()
+    this.unreadThreadIds = new Map()
+    this.unreadRequests = []
+    this.seenRequests = []
+    this.sessionLists = new Map() // accountId -> raw session rows
+    this.sessionHistories = new Map() // `${accountId}::${sessionId}` -> events
+    this.sessionListRequests = []
+    this.sessionStartRequests = []
+    this.sessionRenameRequests = []
+    this.subscribeRequests = []
+    this.sideSeq = 0
     this.streamRequests = []
     this.historyRequests = []
     this.connects = 0
@@ -95,6 +106,48 @@ export class MockGatewayHub {
   }
   setHttpHandler(accountId, fn) {
     this.httpHandlers.set(accountId, fn)
+  }
+  setUnread(accountId, count, threadId) {
+    this.unreadCounts.set(accountId, count)
+    if (threadId) this.unreadThreadIds.set(accountId, threadId)
+  }
+  ensureSessions(accountId) {
+    let list = this.sessionLists.get(accountId)
+    if (!list) {
+      list = [
+        {
+          session_id: this.sessionId(accountId),
+          title: '主聊天',
+          is_primary: true,
+          is_thread: false,
+          unread_count: this.unreadCounts.get(accountId) ?? 0,
+          archived: false,
+          pinned: false,
+          created_at_ms: 1,
+          updated_at_ms: 1
+        }
+      ]
+      this.sessionLists.set(accountId, list)
+    }
+    return list
+  }
+  addSideSession(accountId, { sessionId, title = '旁聊', unreadCount = 0, archived = false } = {}) {
+    const list = this.ensureSessions(accountId)
+    list.push({
+      session_id: sessionId || `side-${++this.sideSeq}`,
+      title,
+      is_primary: false,
+      is_thread: true,
+      unread_count: unreadCount,
+      archived,
+      pinned: false,
+      created_at_ms: 2,
+      updated_at_ms: Date.now()
+    })
+    return list[list.length - 1].session_id
+  }
+  setSessionHistory(accountId, sessionId, events) {
+    this.sessionHistories.set(`${accountId}::${sessionId}`, events)
   }
   setResourceFile(rel, data, mime = 'application/octet-stream') {
     this.resourceFiles.set(rel, { data: data instanceof Uint8Array ? data : bytesOf(String(data)), mime })
@@ -157,6 +210,21 @@ export class MockGatewayHub {
     this.pushRecord(accountId, record, chunkSizes)
     return record
   }
+  pushSessionEvent(accountId, sessionId, event, payload = {}, extra = {}) {
+    const record = {
+      type: 'event',
+      event,
+      payload,
+      seq: this.nextEventSeq(accountId),
+      ts_ms: Date.now(),
+      ...extra
+    }
+    const b = ndjson(record)
+    for (const sub of [...(this.subscriptions.get(accountId) ?? [])]) {
+      if (sub.active && sub.sessionId === sessionId) sub.onData(b)
+    }
+    return record
+  }
   disconnect(accountId) {
     const set = [...(this.clients.get(accountId) ?? [])]
     for (const c of set) c.simulateDisconnect()
@@ -214,9 +282,18 @@ export class MockGatewayClient {
     this.calls.push(init)
     const path = init.path ?? ''
     if (path.startsWith('/chat/history')) {
-      this.hub.historyRequests.push({ accountId: this.accountId, init })
+      const url = new URL('http://mock' + path)
+      const sid = url.searchParams.get('session_id')
+      this.hub.historyRequests.push({ accountId: this.accountId, init, ...(sid ? { sessionId: sid } : {}) })
       const handler = this.hub.historyHandlers.get(this.accountId)
       if (handler) return handler(init, this)
+      if (sid) {
+        const events = this.hub.sessionHistories.get(`${this.accountId}::${sid}`) ?? []
+        return httpJson({
+          ok: true,
+          result: { channel: 'all', transcript_revision: 1, chat_events: events }
+        })
+      }
       const events = this.hub.histories.get(this.accountId) ?? []
       return httpJson({
         ok: true,
@@ -227,6 +304,27 @@ export class MockGatewayClient {
           chat_events: events
         }
       })
+    }
+    if (path === '/chat/unread-count') {
+      this.hub.unreadRequests.push({ accountId: this.accountId })
+      return httpJson({
+        ok: true,
+        result: {
+          seen_at_ms: 1234,
+          thread_id: this.hub.unreadThreadIds.get(this.accountId) ?? `thread-${this.accountId}`,
+          unread_count: this.hub.unreadCounts.get(this.accountId) ?? 0
+        }
+      })
+    }
+    const seenMatch = /^\/api\/chat\/([^/]+)\/seen$/.exec(path)
+    if (seenMatch) {
+      this.hub.seenRequests.push({
+        accountId: this.accountId,
+        threadId: decodeURIComponent(seenMatch[1]),
+        body: init.body
+      })
+      this.hub.unreadCounts.set(this.accountId, 0)
+      return httpJson({ ok: true, result: { ok: true } })
     }
     if (path === '/api/ping') {
       this.hub.pingRequests = (this.hub.pingRequests || 0) + 1
@@ -268,6 +366,36 @@ export class MockGatewayClient {
       } else this.hub.uploadedFiles.set(p, chunk)
       return httpJson({ ok: true, bytes: chunk.length })
     }
+    if (path.startsWith('/api/session/list')) {
+      this.hub.sessionListRequests.push({ accountId: this.accountId })
+      const list = this.hub.ensureSessions(this.accountId)
+      const primary = list.find((x) => x.is_primary)
+      if (primary) primary.unread_count = this.hub.unreadCounts.get(this.accountId) ?? primary.unread_count ?? 0
+      return httpJson({ ok: true, result: { sessions: list.map((x) => ({ ...x })) } })
+    }
+    if (path === '/session/start') {
+      this.hub.sessionStartRequests.push({ accountId: this.accountId, body: init.body })
+      const sid = `side-new-${++this.hub.sideSeq}`
+      this.hub.ensureSessions(this.accountId).push({
+        session_id: sid,
+        title: '旁聊',
+        is_primary: false,
+        is_thread: true,
+        unread_count: 0,
+        archived: false,
+        pinned: false,
+        created_at_ms: 3,
+        updated_at_ms: Date.now()
+      })
+      return httpJson({ ok: true, result: { session_id: sid } })
+    }
+    if (path === '/session/rename') {
+      this.hub.sessionRenameRequests.push({ accountId: this.accountId, body: init.body })
+      const list = this.hub.ensureSessions(this.accountId)
+      const hit = list.find((x) => x.session_id === init.body?.session_id)
+      if (hit && typeof init.body?.title === 'string') hit.title = init.body.title
+      return httpJson({ ok: true, result: {} })
+    }
     if (path === '/chat/stream') {
       this.hub.streamRequests.push({ accountId: this.accountId, init, body: init.body, nodeId: init.body?.node_id })
       const handler = this.hub.streamHandlers.get(this.accountId)
@@ -277,7 +405,7 @@ export class MockGatewayClient {
         channel: 'main',
         message_id: `u-auto-${this.hub.msgSeq}`,
         reply_to_message_id: null,
-        session_id: this.hub.sessionId(this.accountId)
+        session_id: init.body?.session_id ?? this.hub.sessionId(this.accountId)
       })
     }
     return httpJson({ ok: false, error: 'NOT_FOUND' }, 404)
@@ -286,7 +414,9 @@ export class MockGatewayClient {
   async openStream(init, onData) {
     this.hub.connects++
     if (this.closed) throw new Error('GATEWAY_CLOSED')
-    const sub = { onData, active: true, client: this }
+    this.hub.subscribeRequests.push({ accountId: this.accountId, body: init.body })
+    const subSid = init.body && typeof init.body.session_id === 'string' ? init.body.session_id : null
+    const sub = { onData, active: true, client: this, sessionId: subSid }
     this.sub = sub
     this.hub._addSub(this.accountId, sub)
     // 与真实网关一致：订阅流首条是 ack（含 session_id）
@@ -295,7 +425,7 @@ export class MockGatewayClient {
       payload: {
         agent_id: 'agent-' + this.accountId,
         conn_id: 'conn-' + this.hub.connects,
-        session_id: this.hub.sessionId(this.accountId),
+        session_id: subSid ?? this.hub.sessionId(this.accountId),
         subscribed: true
       }
     })

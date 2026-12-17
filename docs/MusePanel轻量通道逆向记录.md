@@ -36,6 +36,13 @@ Muse 网页聊天的数据面是私有的 Noise 网关。本机主进程现在�
    - 请求体 `{ path, data_base64, overwrite, append, create_parent }`，daemon 服务路由 `POST /fs/write`；上传路径形如 `workspace/user/files/<stem>_<idx>_<tag><ext>`，首块 `overwrite:true, append:false, create_parent:true`，后续块 `overwrite:false, append:true`（256KB 原始字节/块，base64 传输）；若带前导 `/` 的路径返回 400 则退回不带 `/` 的路径。
    - `/chat/stream` items 使用 `{ type:'file_ref', mime_type, path:<workspace 相对路径>, filename }`（不内联 base64）。参考实现把 ≤2MB 图片内联、非图片一律 `file_ref`；Panel 为保持既有小附件已验证路径不变，仅在单个附件解码后 >8MB 时走分块上传 + `file_ref`。
 
+7. **会话列表、旁聊、未读与已读（2026-12-17 补测，路由来自已登录页面公开站点 JS 方法表）**：
+   - `GET /api/session/list?include_peer_sidechats=true` → `{ok:true,result:{sessions:[{session_id,title,is_primary,is_thread,unread_count,pinned,archived,created_at_ms,updated_at_ms,snippet,status,can_send_messages,can_send_actions}]}}`（真实 Bob 返回 3 个：1 主聊天 + 2 旁聊）。
+   - 旁聊历史：`GET /chat/history?limit=30&transcript_mode=messages&session_id=<sid>` → 200，`channel:"all"`（真实只读返回 4 条事件）；旁聊订阅：`POST /chat/subscribe` body `{delta_stream:true, session_id:<sid>}` → ack `session_id` 等于旁聊 id、`subscribed:true`；`/chat/stream` 在旁聊时 body 带 `session_id`。
+   - 新建/重命名旁聊（参考实现协议，未真实写入）：`POST /session/start` body `{method:'/api/session/start', params:{origin:'fresh', lifecycle:'persistent'}}` → 取 `session_id`；`POST /session/rename` `{session_id,title}`。
+   - 未读：`GET /chat/unread-count` → `{ok:true,result:{seen_at_ms,thread_id,unread_count}}`（真实只读 Bob 返回 `unread_count:1`）；`chat.mark_seen`：`POST /api/chat/{thread_id}/seen`（body 由站点 SDK 传空对象；`thread_id` 主会话取 `unread-count.thread_id`，旁聊用会话 id；真实写入未调用）。
+   - 站点方法表来源：已登录 `https://muse.ai/` 页面引用的 `/_next/static/...js` 中可见完整网关路由表（含 `chat.unread_count`、`chat.mark_seen`、`sessions.list`、`session.*`、`fs.raw/write/thumbnail`、`widgets.state.*` 等），只读下载分析，不修改站点状态。
+
 ## Muse Panel 内的实现
 
 - `src/main/chat/lightweight/proto.ts`：最小 protobuf/帧编解码（无新依赖）
@@ -56,6 +63,6 @@ Muse 网页聊天的数据面是私有的 Noise 网关。本机主进程现在�
 
 - 逆向的是站点私有协议，无官方支持，随时可能因站点升级失效；失效时列内显示不可用原因，不会隐式退回完整网页。
 - 仅实现 standard 握手路径；如云端会话下发 confidential / RV challenge 信封（需要 recovery key 证明），当前会明确报错 `GATEWAY_RV_CHALLENGE_UNSUPPORTED`，不会尝试绕过。
-- 事件覆盖：文本流、工具起止、审批快照、用户/助手消息映射；`delta.presentation` / `resources` 中的图片、Markdown、文件生成物已支持真实预览与下载（走 `GET /fs/raw/`，见上）；复杂 presentation/widget 专用交互协议仍未完整复刻；群聊/旁聊/多会话（`session_id`）未接入，当前只使用主会话。
+- 事件覆盖：文本流、工具起止、审批快照、用户/助手消息映射；`delta.presentation` / `resources` 中的图片、Markdown、文件生成物已支持真实预览与下载（走 `GET /fs/raw/`，见上）；citation/connector/option 等卡片已支持标题/副标题/链接/选项；复杂 presentation/widget 专用交互协议仍未完整复刻；主聊天 + 旁聊多会话（`session_id`）已接入（只读切换真实验证通过）；未读/已读已接入（`mark_seen` 真实写入未验证）；设备注册/推送未实现。
 - `node_id` 目前为每次连接随机 UUID（未做设备注册）；会话空闲后连接关闭，再次打开遇到云端休眠时首次连接可能需要数十秒（带 wake 重试）。
 - 没有做长期重连/心跳压测，也没有做真实内存对比。

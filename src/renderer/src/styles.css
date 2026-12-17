@@ -582,3 +582,63 @@ body.dnd-active .webview-holder { pointer-events: none; } /* 拖拽时 webview �
   border-radius: 8px; padding: 4px 14px; font-size: 12px;
 }
 .chat-lightbox-close:hover { background: rgba(255,255,255,.22); }
+
+/* ---------- 首次身份绑定确认 ---------- */
+.chat-identity-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  margin: 0 10px 6px; padding: 7px 10px; border-radius: 10px; font-size: 11.5px;
+  border: 1px solid rgba(47,111,222,.28); background: rgba(47,111,222,.08); color: var(--text);
+}
+.chat-identity-bar.mismatch { border-color: rgba(196,64,64,.35); background: rgba(196,64,64,.09); }
+.chat-identity-text { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+.chat-identity-id { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; padding: 1px 6px; border-radius: 6px; background: rgba(127,127,127,.14); }
+.chat-identity-conv { color: var(--muted); }
+.chat-identity-btn {
+  flex: none; border: 1px solid rgba(47,111,222,.4); background: rgba(47,111,222,.12); color: var(--text);
+  border-radius: 7px; padding: 3px 10px; font-size: 11.5px;
+}
+.chat-identity-btn:hover:not(:disabled) { background: rgba(47,111,222,.22); border-color: var(--accent); }
+.chat-identity-btn:disabled { opacity: .6; }
+
+/* 审批条：独立官方网页入口（不自动审批） */
+.chat-approval-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.chat-approval-btn {
+  flex: none; border: 1px solid rgba(123,79,214,.35); background: rgba(123,79,214,.12); color: var(--text);
+  border-radius: 7px; padding: 2px 9px; font-size: 11.5px;
+}
+.chat-approval-btn:hover { background: rgba(123,79,214,.22); border-color: var(--busy); }
+
+/* ---------- 多会话 / 旁聊切换 ---------- */
+.chat-session-bar { position: relative; display: flex; align-items: center; gap: 6px; padding: 6px 10px 0; }
+.chat-session-btn {
+  display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line); background: var(--panel);
+  color: var(--text); border-radius: 999px; padding: 3px 10px; font-size: 12px; max-width: 100%;
+}
+.chat-session-btn:hover:not(:disabled) { border-color: var(--accent); }
+.chat-session-btn:disabled { opacity: .6; }
+.chat-session-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 200px; font-weight: 600; }
+.chat-session-tag { font-size: 10px; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 0 5px; }
+.chat-session-caret { color: var(--muted); font-size: 10px; }
+.chat-session-menu {
+  position: absolute; top: calc(100% + 2px); left: 10px; z-index: 30; min-width: 220px; max-width: 300px;
+  max-height: 320px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; padding: 5px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 10px 28px rgba(0,0,0,.16);
+}
+.chat-session-item {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; text-align: left;
+  border: 0; background: transparent; color: var(--text); border-radius: 7px; padding: 5px 8px; font-size: 12px;
+}
+.chat-session-item:hover { background: rgba(127,127,127,.12); }
+.chat-session-item.active { background: rgba(47,111,222,.12); font-weight: 600; }
+.chat-session-item-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-session-unread {
+  flex: none; font-size: 10px; font-weight: 700; color: #fff; background: var(--accent);
+  border-radius: 999px; padding: 0 5px; line-height: 14px;
+}
+.chat-session-new {
+  margin-top: 2px; border: 0; border-top: 1px solid var(--line); background: transparent; color: var(--accent);
+  text-align: left; padding: 6px 8px 3px; font-size: 12px;
+}
+.chat-session-new:hover:not(:disabled) { text-decoration: underline; }
+
+.chat-attach-subtitle { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 240px; }

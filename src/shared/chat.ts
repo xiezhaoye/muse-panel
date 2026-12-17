@@ -30,6 +30,17 @@ export function effectiveViewMode(
   return 'chat'
 }
 
+export interface ChatSessionInfo {
+  sessionId: string
+  title: string
+  isPrimary: boolean
+  isThread: boolean
+  unreadCount: number
+  pinned?: boolean
+  archived?: boolean
+  updatedAt?: number
+}
+
 export type Target = { accountId: string; conversationId: string }
 export type Binding = Target & { epoch: number; /** 服务端核对到的稳定身份（可选，旧模拟通道可不填） */ userId?: string }
 export type Connection = 'connecting' | 'online' | 'offline' | 'login-required' | 'unknown'
@@ -51,6 +62,10 @@ export type AttachmentInfo = {
   resourceId?: string
   /** 服务端标记文件已缺失（无法预览/下载） */
   missing?: boolean
+  /** 卡片副标题/说明（仅展示用） */
+  subtitle?: string
+  /** 外部链接（仅 http/https；由主进程校验后打开，不在渲染层直接加载） */
+  link?: string
 }
 
 export type Message = {
@@ -154,6 +169,16 @@ export interface ChatSnapshot {
   epoch?: number
   /** 当前绑定的稳定账号身份（仅用于界面核对，不含凭据） */
   identity?: string
+  /** 身份确认状态：首次绑定待确认 / 已确认 / 与已确认基线不一致 */
+  identityStatus?: 'pending' | 'confirmed' | 'mismatch'
+  /** 待用户核对确认的身份（首次绑定或身份变化时的当前实际身份） */
+  identityPending?: { userId: string; conversationId: string }
+  /** 服务端未读数（chat.unread_count 返回；null/未定义表示尚未取得） */
+  serverUnread?: number
+  /** 服务端已读时间戳（seen_at_ms，仅用于界面对账） */
+  serverUnreadSeenAt?: number
+  /** 会话列表（主聊天 + 旁聊；来自 sessions.list，当前通道不支持时省略） */
+  sessions?: ChatSessionInfo[]
   connection?: Connection
   syncing?: boolean
   error?: string | null

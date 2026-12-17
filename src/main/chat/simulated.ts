@@ -2,6 +2,11 @@
 // 仅在用户显式把某列切到「轻量聊天」且设置里开启「模拟演练通道」时由主进程会话管理器使用，
 // 列内明确标注「模拟演练」。它不是真实轻量通信的证据，也不得用于验收真实收发。
 import type { Binding, ChatEvent, ChatTransport, History, HistoryQuery, Message, Payload, Send, Work } from './model.ts'
+import type { AttachmentInfo } from '../../shared/chat.ts'
+
+// 1x1 透明 PNG（模拟演练的图片预览示例）
+const DEMO_PNG_BASE64 =
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
 import { AccountQueue } from './queue.ts'
 
 interface Channel {
@@ -214,6 +219,31 @@ export class SimulatedChatTransport implements ChatTransport {
       ]
       const workId = `w-sim-${this.msgSeq}`
       c.lastTurn = { turnId, replyId, workId, ended: false }
+      const demoAttachments: AttachmentInfo[] = []
+      if (send.text.includes('选项')) {
+        demoAttachments.push({
+          kind: 'card',
+          title: '请选择操作',
+          options: [{ label: '方案甲' }, { label: '方案乙' }]
+        })
+      }
+      if (send.text.includes('演示资源')) {
+        demoAttachments.push(
+          {
+            kind: 'markdown',
+            title: '演练说明.md',
+            mime: 'text/markdown',
+            resourceId: 'res_demo_markdown_01'
+          },
+          {
+            kind: 'image',
+            title: '演练图.png',
+            mime: 'image/png',
+            sizeBytes: 68,
+            resourceId: 'res_demo_image_01'
+          }
+        )
+      }
 
       // 立即创建空的助手占位消息，让「生成中」状态在提交后就成立
       this.emit(b, {
@@ -243,6 +273,18 @@ export class SimulatedChatTransport implements ChatTransport {
         if (c.cancelledTurns.has(turnId)) return
         if (c.lastTurn?.turnId === turnId) c.lastTurn.ended = true
         this.emit(b, { event: 'tool.changed', turnId, workId, kind: 'tool', running: false })
+        if (demoAttachments.length) {
+          this.emit(b, {
+            event: 'attachment.changed',
+            messageId: replyId,
+            revision: 4,
+            hasAttachment: true,
+            attachments: demoAttachments
+          })
+        }
+        if (send.text.includes('审批')) {
+          this.emit(b, { event: 'approval.required', turnId, workId: `w-sim-ap-${this.msgSeq}` })
+        }
         this.emit(b, { event: 'message.end', messageId: replyId, revision: 5, turnId })
         this.emit(b, { event: 'turn.end', turnId })
       })
@@ -272,6 +314,22 @@ export class SimulatedChatTransport implements ChatTransport {
     const rows = this.histories.get(b.accountId) ?? []
     const matches = rows.filter(m => m.role === 'user' && m.sendId === sendId)
     return Promise.resolve(matches.length === 1 ? matches[0].messageId : undefined)
+  }
+
+  async fetchResource(
+    binding: Binding,
+    resourceId: string
+  ): Promise<{ bytes: Uint8Array; mime: string; name: string; size: number }> {
+    this.channel(binding)
+    if (resourceId === 'res_demo_markdown_01') {
+      const bytes = new TextEncoder().encode('# 演练说明\n\n这是模拟通道的 Markdown 预览示例。')
+      return { bytes, mime: 'text/markdown', name: '演练说明.md', size: bytes.length }
+    }
+    if (resourceId === 'res_demo_image_01') {
+      const bytes = new Uint8Array(Buffer.from(DEMO_PNG_BASE64, 'base64'))
+      return { bytes, mime: 'image/png', name: '演练图.png', size: bytes.length }
+    }
+    throw new Error('RESOURCE_NOT_FOUND')
   }
 
   removeAccount(accountId: string): void {

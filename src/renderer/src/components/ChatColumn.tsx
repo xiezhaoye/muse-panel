@@ -471,10 +471,22 @@ function AttachmentGenericCard({
           {a.host ? ` · ${a.host}` : ''}
           {a.missing ? ' · 文件已失效' : ''}
         </span>
+        {a.subtitle && <span className="chat-attach-subtitle">{a.subtitle}</span>}
       </span>
       {a.resourceId && !a.missing ? (
         <button className="chat-attach-btn" disabled={busy} onClick={() => download(a.resourceId)}>
           {busy ? '保存中…' : '下载'}
+        </button>
+      ) : null}
+      {a.link ? (
+        <button
+          className="chat-attach-btn"
+          onClick={(e) => {
+            e.stopPropagation()
+            void window.panel.openExternal(a.link!).catch(() => onToast?.('链接无法打开'))
+          }}
+        >
+          打开链接
         </button>
       ) : null}
       {a.options?.length ? (
@@ -559,6 +571,9 @@ export function ChatColumn({ account, visible, onSeen }: Props): React.JSX.Eleme
   const [sentFlash, setSentFlash] = useState<string | null>(null)
   const [loginPhase, setLoginPhase] = useState<'idle' | 'detecting' | 'opening'>('idle')
   const [reconnecting, setReconnecting] = useState(false)
+  const [confirmingIdentity, setConfirmingIdentity] = useState(false)
+  const [sessionMenuOpen, setSessionMenuOpen] = useState(false)
+  const [sessionBusy, setSessionBusy] = useState(false)
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; text: string } | null>(null)
   const [previewImage, setPreviewImage] = useState<PreviewImage | null>(null)
   const [toast, setToast] = useState<string | null>(null)
@@ -573,6 +588,9 @@ export function ChatColumn({ account, visible, onSeen }: Props): React.JSX.Eleme
   const flashTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const autoLoginAttempted = useRef(false)
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const lastMarkedSeenKey = useRef<string>('')
+  const sessionsFetchedKey = useRef<string>('')
+  const draftKeyRef = useRef<string>(account.id)
 
   // 订阅主进程推来的快照（只接收本账号）
   useEffect(() => {
@@ -620,8 +638,17 @@ export function ChatColumn({ account, visible, onSeen }: Props): React.JSX.Eleme
 
   const updateDraft = (text: string): void => {
     setDraftState(text)
-    setDraft(account.id, text)
+    setDraft(draftKeyRef.current, text)
   }
+
+  // 草稿按账号 + 会话隔离：切换会话时载入对应草稿（主会话沿用原账号键，兼容旧草稿）
+  const activeConversationId = snap?.conversationId ?? 'main'
+  const activeDraftKey = activeConversationId === 'main' ? account.id : `${account.id}::${activeConversationId}`
+  useEffect(() => {
+    if (draftKeyRef.current === activeDraftKey) return
+    draftKeyRef.current = activeDraftKey
+    setDraftState(getDraft(activeDraftKey))
+  }, [activeDraftKey])
 
   // 新快照：底部时自动跟随输出，上翻历史时只累计新消息数
   useEffect(() => {
@@ -673,12 +700,53 @@ export function ChatColumn({ account, visible, onSeen }: Props): React.JSX.Eleme
     }
   }, [visible, snap?.available, loginMissing, account.id])
 
-  // 可见时记录已读锚点（只上报最新一条消息 ID）
+  // 获得会话列表（主聊天 + 旁聊）
+  useEffect(() => {
+    if (!visible || !snap?.available || snap.simulated || snap.connection !== 'online') return
+    const key = `${account.id}:${snap.epoch ?? 0}:${snap.conversationId ?? 'main'}`
+    if (sessionsFetchedKey.current === key) return
+    sessionsFetchedKey.current = key
+    void window.panel.chat
+      .sessions(account.id)
+      .then((s) => setSnap(s))
+      .catch(() => {})
+  }, [visible, snap?.available, snap?.simulated, snap?.connection, snap?.epoch, snap?.conversationId, account.id])
+
+  // 会话菜单：点击外部 / Esc 关闭
+  useEffect(() => {
+    if (!sessionMenuOpen) return
+    const close = (e: Event): void => {
+      if (e.type === 'keydown' && (e as KeyboardEvent).key !== 'Escape') return
+      const t = e.target as Element | null
+      if (e.type === 'pointerdown' && t?.closest?.('.chat-session-menu, .chat-session-btn')) return
+      setSessionMenuOpen(false)
+    }
+    window.addEventListener('pointerdown', close)
+    window.addEventListener('keydown', close)
+    window.addEventListener('blur', close)
+    return () => {
+      window.removeEventListener('pointerdown', close)
+      window.removeEventListener('keydown', close)
+      window.removeEventListener('blur', close)
+    }
+  }, [sessionMenuOpen])
+
+  // 可见时记录已读锚点（只上报最新一条消息 ID），并通知服务端已读（chat.mark_seen）
   useEffect(() => {
     if (!visible || !snap?.available) return
     const last = snap.messages.at(-1)
     if (last) onSeen?.(last.messageId)
-  }, [visible, snap, onSeen])
+    if (last && snap.connection === 'online' && !snap.simulated) {
+      const key = `${account.id}:${last.messageId}`
+      if (lastMarkedSeenKey.current !== key) {
+        lastMarkedSeenKey.current = key
+        void window.panel.chat
+          .markSeen(account.id)
+          .then((s) => setSnap(s))
+          .catch(() => {})
+      }
+    }
+  }, [visible, snap?.available, snap?.connection, snap?.messages, account.id, onSeen, snap?.simulated])
 
   // 发送成功后短暂显示「已发送」；不展示技术性中间态
   useEffect(() => {
@@ -773,6 +841,72 @@ export function ChatColumn({ account, visible, onSeen }: Props): React.JSX.Eleme
   }
 
   // 向上按需加载更早历史；加载后保持当前阅读位置
+  const confirmIdentity = async (): Promise<void> => {
+    if (confirmingIdentity) return
+    setConfirmingIdentity(true)
+    setActionError(null)
+    try {
+      const next = await window.panel.chat.confirmIdentity(account.id)
+      setSnap(next)
+    } catch (e) {
+      setActionError(String(e))
+    } finally {
+      setConfirmingIdentity(false)
+    }
+  }
+
+  const switchSession = async (conversationId: string): Promise<void> => {
+    if (sessionBusy) return
+    setSessionBusy(true)
+    setSessionMenuOpen(false)
+    setActionError(null)
+    try {
+      const r = await window.panel.chat.switchSession(account.id, conversationId)
+      setSnap(r.snapshot)
+      if (!r.ok) {
+        const msg = r.error ?? '切换会话失败'
+        setActionError(msg)
+        showToast(msg)
+      } else {
+        lastMarkedSeenKey.current = ''
+        prevCount.current = 0
+        prevOlder.current = 0
+        setUnread(0)
+        requestAnimationFrame(() => scrollToBottom())
+      }
+    } catch (e) {
+      setActionError(String(e))
+    } finally {
+      setSessionBusy(false)
+    }
+  }
+
+  const createSession = async (): Promise<void> => {
+    if (sessionBusy) return
+    setSessionBusy(true)
+    setSessionMenuOpen(false)
+    setActionError(null)
+    try {
+      const r = await window.panel.chat.createSession(account.id)
+      setSnap(r.snapshot)
+      if (!r.ok) {
+        const msg = r.error ?? '新建旁聊失败'
+        setActionError(msg)
+        showToast(msg)
+      } else {
+        lastMarkedSeenKey.current = ''
+        prevCount.current = 0
+        prevOlder.current = 0
+        setUnread(0)
+        requestAnimationFrame(() => scrollToBottom())
+      }
+    } catch (e) {
+      setActionError(String(e))
+    } finally {
+      setSessionBusy(false)
+    }
+  }
+
   const loadOlder = async (): Promise<void> => {
     if (loadingOlder.current || !snap?.hasMoreHistory) return
     loadingOlder.current = true
@@ -966,10 +1100,39 @@ export function ChatColumn({ account, visible, onSeen }: Props): React.JSX.Eleme
     (snap?.active.some((w) => w.kind === 'approval') ?? false) ||
     Object.values(snap?.turns ?? {}).includes('等待审批')
   let lastShownAt = 0
+  const conversationId = snap?.conversationId ?? 'main'
+  const currentSessionInfo = snap?.sessions?.find((x) =>
+    conversationId === 'main' ? x.isPrimary : x.sessionId === conversationId
+  )
+  const sessionLabel = conversationId === 'main' ? '主聊天' : currentSessionInfo?.title || '旁聊'
+  const listedSessions =
+    snap?.sessions && snap.sessions.length
+      ? snap.sessions.filter((x) => !x.archived || (conversationId === 'main' ? x.isPrimary : x.sessionId === conversationId))
+      : [{ sessionId: '', title: '主聊天', isPrimary: true, isThread: false, unreadCount: 0 }]
 
   return (
     <div className={`chat-col ${hasApproval ? 'has-approval' : ''}`} data-account={account.id}>
       {snap?.simulated && <div className="chat-banner">模拟演练通道 · 非真实账号数据，不会发送到 Muse</div>}
+      {snap &&
+        (snap.identityStatus === 'pending' || snap.identityStatus === 'mismatch') &&
+        snap.identityPending && (
+          <div className={`chat-identity-bar ${snap.identityStatus}`}>
+            <div className="chat-identity-text">
+              <span>
+                {snap.identityStatus === 'mismatch' ? '登录身份与已确认基线不一致：' : '首次连接，请核对登录身份：'}
+              </span>
+              <span className="chat-identity-id" title={snap.identityPending.userId}>
+                {snap.identityPending.userId.length > 18
+                  ? `${snap.identityPending.userId.slice(0, 10)}…${snap.identityPending.userId.slice(-4)}`
+                  : snap.identityPending.userId}
+              </span>
+              <span className="chat-identity-conv">会话 {snap.identityPending.conversationId}</span>
+            </div>
+            <button className="chat-identity-btn" disabled={confirmingIdentity} onClick={() => void confirmIdentity()}>
+              {confirmingIdentity ? '确认中…' : snap.identityStatus === 'mismatch' ? '核对无误，绑定新身份' : '确认绑定'}
+            </button>
+          </div>
+        )}
       {!snap ? (
         <div className="chat-placeholder chat-detect">
           <div className="chat-typing">
@@ -1028,9 +1191,53 @@ export function ChatColumn({ account, visible, onSeen }: Props): React.JSX.Eleme
         </div>
       ) : (
         <>
+          {!snap.simulated && (
+            <div className="chat-session-bar">
+              <button
+                className="chat-session-btn"
+                disabled={sessionBusy}
+                title="切换会话 / 旁聊"
+                onClick={() => setSessionMenuOpen((v) => !v)}
+              >
+                <span className="chat-session-label">{sessionLabel}</span>
+                {conversationId !== 'main' && <span className="chat-session-tag">旁聊</span>}
+                <span className="chat-session-caret">▾</span>
+              </button>
+              {sessionMenuOpen && (
+                <div className="chat-session-menu" role="menu">
+                  {listedSessions.map((s) => {
+                    const value = s.isPrimary ? 'main' : s.sessionId
+                    const active = value === conversationId
+                    return (
+                      <button
+                        key={s.sessionId || 'main'}
+                        className={`chat-session-item ${active ? 'active' : ''}`}
+                        disabled={sessionBusy}
+                        onClick={() => void switchSession(value)}
+                      >
+                        <span className="chat-session-item-title">{s.isPrimary ? '主聊天' : s.title || '旁聊'}</span>
+                        {s.unreadCount > 0 && <span className="chat-session-unread">{s.unreadCount}</span>}
+                      </button>
+                    )
+                  })}
+                  <button className="chat-session-new" disabled={sessionBusy} onClick={() => void createSession()}>
+                    ＋ 新建旁聊
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
           {hasApproval && (
             <div className="chat-approval-bar">
               <span>等待审批 · 请在 muse.ai 官方网页处理</span>
+              <button
+                className="chat-approval-btn"
+                onClick={() => {
+                  void window.panel.openOfficial(account.id).catch((e: unknown) => setActionError(String(e)))
+                }}
+              >
+                打开官方网页处理
+              </button>
             </div>
           )}
           <div className="chat-list" ref={listRef} onScroll={onScroll}>

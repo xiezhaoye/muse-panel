@@ -329,6 +329,16 @@ function normalizeAttachmentExt(raw: unknown, fallbackType?: string): ExtractedA
     for (const [k, v] of Object.entries(fileObj)) if (v !== undefined && v !== null) base[k] = v
   }
 
+  const nestedData = obj(top.data) ?? obj(base.data)
+  const nestedData2 = nestedData ? obj(nestedData.data) : undefined
+  for (const src of [nestedData2, nestedData]) {
+    if (!src) continue
+    for (const key of ['title', 'subtitle', 'description', 'label', 'caption', 'url', 'href', 'mime', 'mime_type', 'missing']) {
+      if ((base[key] === undefined || base[key] === null || base[key] === '') && src[key] !== undefined && src[key] !== null) {
+        base[key] = src[key]
+      }
+    }
+  }
   const rawType =
     str(top.type) ??
     str(top.kind) ??
@@ -505,6 +515,8 @@ function normalizeAttachmentExt(raw: unknown, fallbackType?: string): ExtractedA
   const missing = base.missing === true
   const sizeBytes =
     num(base.size_bytes) ?? num(base.sizeBytes) ?? num(base.size) ?? num(base.byte_len) ?? num(base.byteLen) ?? num(base.bytes)
+  const fallbackTitle = str(base.fallback_text) ?? str(base.display_text)
+  const shortFallback = fallbackTitle ? fallbackTitle.replace(/\s+/g, ' ').trim().slice(0, 80) : undefined
   const title =
     str(base.title) ??
     str(base.name) ??
@@ -517,7 +529,20 @@ function normalizeAttachmentExt(raw: unknown, fallbackType?: string): ExtractedA
     (str(base.reply_to_text) ? str(base.reply_to_text)!.slice(0, 120) : undefined) ??
     nameHint ??
     basenameOf(rel) ??
-    (kind === 'image' ? '图片' : kind === 'markdown' ? 'Markdown' : kind === 'file' ? '文件' : options?.length ? '请选择' : '互动卡片')
+    (kind === 'image' ? '图片' : kind === 'markdown' ? 'Markdown' : kind === 'file' ? '文件' : options?.length ? '请选择' : shortFallback || '互动卡片')
+  const subtitle = (str(base.subtitle) ?? str(nestedData?.subtitle))?.replace(/\s+/g, ' ').trim().slice(0, 240)
+  let link: string | undefined
+  if (kind === 'card') {
+    for (const cand of [...urlCandidates, ...pathCandidates]) {
+      try {
+        const u = new URL(cand)
+        if (u.protocol === 'https:' || u.protocol === 'http:') {
+          link = u.toString().slice(0, 2000)
+          break
+        }
+      } catch {}
+    }
+  }
 
   // 只对可预览/下载的生成物创建资源引用（card / citation 不取文件）
   let ref: ResourceRef | undefined
@@ -579,6 +604,8 @@ function normalizeAttachmentExt(raw: unknown, fallbackType?: string): ExtractedA
     ...(host ? { host } : {}),
     ...(mdText ? { text: mdText } : {}),
     ...(options?.length ? { options } : {}),
+    ...(subtitle && subtitle !== title ? { subtitle } : {}),
+    ...(link ? { link } : {}),
     ...(ref ? { resourceId: ref.id } : {}),
     ...(missing ? { missing: true } : {})
   }

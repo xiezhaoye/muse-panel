@@ -17,6 +17,8 @@ import type { Binding, ChatEvent, History, HistoryQuery, Payload, PendingAttachm
 
 export interface ChatTransport {
   bind(accountId: string): Promise<Binding & { userId: string }>
+  /** 可选：绑定到指定会话（旁聊 session_id；不支持多会话的通道省略） */
+  bindConversation?(accountId: string, conversationId: string): Promise<Binding & { userId: string }>
   readHistory(binding: Binding, query: HistoryQuery): Promise<History>
   subscribe(binding: Binding, receive: (event: ChatEvent) => void): () => void
   send(binding: Binding, send: Send, attachments?: PendingAttachmentInput[]): Promise<string>
@@ -28,6 +30,14 @@ export interface ChatTransport {
    * 但不由通道广播，由调用方直接应用到会话。通道不存在时调用方自行补序号。
    */
   local?(binding: Binding, payload: Payload): ChatEvent
+  /** 可选：会话列表（sessions.list，主聊天 + 旁聊） */
+  listSessions?(binding: Binding): Promise<import('../../shared/chat.ts').ChatSessionInfo[]>
+  /** 可选：新建旁聊会话（session.start，可选 rename） */
+  startSession?(binding: Binding, title?: string): Promise<string>
+  /** 可选：服务端未读数（chat.unread_count） */
+  unreadCount?(binding: Binding): Promise<{ threadId?: string; unreadCount: number; seenAtMs?: number }>
+  /** 可选：标记当前会话已读（chat.mark_seen） */
+  markSeen?(binding: Binding): Promise<{ ok: boolean }>
   /** 可选：读取生成物资源文件（只读；经当前连接取回字节，不写入远端） */
   fetchResource?(
     binding: Binding,

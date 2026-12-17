@@ -27,6 +27,7 @@ import { appendUsageLog, initUsageQueue, refreshUsage, saveUsage, usageQueueStat
 import { ChatManager } from './chat/manager'
 import { SimulatedChatTransport } from './chat/simulated'
 import { LightweightChatTransport } from './chat/lightweight/transport'
+import { createFileIdentityStore } from './chat/identityStore'
 import { RESOURCE_LIMITS, sanitizeFileName } from './chat/lightweight/media'
 import { effectiveViewMode } from '../shared/chat'
 import { checkForUpdates, initUpdater, installUpdate, pendingUpdateVersion } from './updater'
@@ -374,6 +375,60 @@ function registerIpc(): void {
     void w.loadURL(getConfig().homeUrl || 'https://muse.ai/')
     return promise
   })
+  // 独立的官方网页窗口（供登录、审批、核对等人工操作使用；不嵌入聊天列、不注入脚本、不自动审批）
+  const officialWindows = new Map<string, BrowserWindow>()
+  const openOfficialWindow = (id: string): void => {
+    if (!getConfig().accounts[id]) throw new Error('UNKNOWN_ACCOUNT')
+    const existing = officialWindows.get(id)
+    if (existing && !existing.isDestroyed()) {
+      existing.show()
+      existing.focus()
+      return
+    }
+    const w = new BrowserWindow({
+      width: 1080,
+      height: 860,
+      title: `${getConfig().accounts[id]?.name ?? id} · 官方网页`,
+      webPreferences: {
+        partition: `persist:muse-${id}`,
+        sandbox: true,
+        contextIsolation: true,
+        nodeIntegration: false
+      }
+    })
+    w.webContents.setWindowOpenHandler(({ url }) => {
+      try {
+        const host = new URL(url).hostname
+        if (ALLOWED_POPUP_HOSTS.test(host)) {
+          return {
+            action: 'allow',
+            overrideBrowserWindowOptions: {
+              width: 720,
+              height: 760,
+              parent: w,
+              webPreferences: { partition: `persist:muse-${id}`, sandbox: true, contextIsolation: true, nodeIntegration: false }
+            }
+          }
+        }
+      } catch {}
+      shell.openExternal(url)
+      return { action: 'deny' }
+    })
+    officialWindows.set(id, w)
+    w.on('closed', () => {
+      if (officialWindows.get(id) === w) officialWindows.delete(id)
+      // 用户在官方网页处理完审批/核对后，轻量列重新同步一次（只读，不发送）
+      try {
+        void chat?.sync(id)
+      } catch {}
+    })
+    void w.loadURL(getConfig().homeUrl || 'https://muse.ai/')
+  }
+  ipcMain.handle('account:openOfficial', (e, rawId) => {
+    if (!win || e.sender !== win.webContents) throw new Error('FORBIDDEN')
+    openOfficialWindow(knownAccount(rawId))
+  })
+
   // 轻量聊天：只接受面板窗口、且账号必须存在于当前配置
   const chatApi = (e: Electron.IpcMainInvokeEvent): ChatManager => {
     if (!chat || e.sender !== win?.webContents) throw new Error('FORBIDDEN')
@@ -395,6 +450,16 @@ function registerIpc(): void {
   ipcMain.handle('chat:verify', (e, id, sendId) => chatApi(e).verify(knownAccount(id), String(sendId ?? '')))
   ipcMain.handle('chat:older', (e, id) => chatApi(e).loadOlder(knownAccount(id)))
   ipcMain.handle('chat:search', (e, query, limit) => chatApi(e).search(String(query ?? ''), Number(limit) || 50))
+  ipcMain.handle('chat:confirmIdentity', (e, id) => chatApi(e).confirmIdentity(knownAccount(id)))
+  ipcMain.handle('chat:markSeen', (e, id) => chatApi(e).markSeen(knownAccount(id)))
+  ipcMain.handle('chat:refreshUnread', (e, id) => chatApi(e).refreshUnread(knownAccount(id)))
+  ipcMain.handle('chat:sessions', (e, id) => chatApi(e).listSessions(knownAccount(id)))
+  ipcMain.handle('chat:switchSession', (e, id, conversationId) =>
+    chatApi(e).switchSession(knownAccount(id), String(conversationId ?? 'main'))
+  )
+  ipcMain.handle('chat:createSession', (e, id, title) =>
+    chatApi(e).createSession(knownAccount(id), typeof title === 'string' ? title : undefined)
+  )
 
   // 生成物预览/下载：只接受不透明 resourceId，由主进程经当前轻量连接只读取回文件。
   const resourceErrorText = (err: unknown): string => {
@@ -462,6 +527,20 @@ function registerIpc(): void {
       return { ok: false, error: resourceErrorText(err) }
     }
   })
+  ipcMain.handle('shell:openExternal', async (e, rawUrl: unknown) => {
+    if (!win || e.sender !== win.webContents) throw new Error('FORBIDDEN')
+    const url = String(rawUrl ?? '')
+    if (!url || url.length > 2000) throw new Error('INVALID_URL')
+    let parsed: URL
+    try {
+      parsed = new URL(url)
+    } catch {
+      throw new Error('INVALID_URL')
+    }
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') throw new Error('INVALID_URL')
+    await shell.openExternal(parsed.toString())
+    return true
+  })
   ipcMain.handle('clipboard:writeText', (e, text: unknown) => {
     if (e.sender !== win?.webContents) throw new Error('FORBIDDEN')
     clipboard.writeText(String(text ?? ''))
@@ -491,7 +570,9 @@ app.whenReady().then(() => {
   chat = new ChatManager({
     channel: () => getConfig().rules.lightChat.channel,
     createTransport: (ch) => (ch === 'simulated' ? simulatedTransport : lightweightTransport),
-    onSnapshot: (accountId, snapshot) => send('chat:snapshot', accountId, snapshot)
+    onSnapshot: (accountId, snapshot) => send('chat:snapshot', accountId, snapshot),
+    identityStore: createFileIdentityStore(join(app.getPath('userData'), 'lightweight-identities.json')),
+    requireIdentityConfirm: true
   })
   buildMenu()
   registerIpc()

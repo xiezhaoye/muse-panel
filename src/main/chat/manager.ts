@@ -3,11 +3,19 @@
 // 渲染层只通过受限 IPC 拿普通数据快照并提交文本。
 // 日志默认只记脱敏标识、耗时与事件类型，不记录正文或凭据。
 import type { Binding, ChatEvent, ChatTransport, HistoryQuery, Message, Payload, Send } from './model.ts'
-import type { AttachmentInfo, ChatSnapshot, LightChatChannel, PendingAttachmentInfo, PendingAttachmentInput } from '../../shared/chat.ts'
+import type {
+  AttachmentInfo,
+  ChatSessionInfo,
+  ChatSnapshot,
+  LightChatChannel,
+  PendingAttachmentInfo,
+  PendingAttachmentInput
+} from '../../shared/chat.ts'
 import { ATTACHMENT_LIMITS, unavailableSnapshot } from '../../shared/chat.ts'
 import { batchSnapshots } from './batch.ts'
 import { ChatSession } from './session.ts'
 import { SimulatedChatTransport } from './simulated.ts'
+import type { IdentityStore } from './identityStore.ts'
 
 export interface ChatSearchHit {
   accountId: string
@@ -27,6 +35,10 @@ export interface ChatManagerOptions {
   log?: (line: { accountId: string; kind: string; ms?: number }) => void
   /** 宿主/测试注入通道实例；省略时 simulated 用内置模拟演练通道，lightweight 需宿主提供 */
   createTransport?: (channel: 'simulated' | 'lightweight') => ChatTransport | null
+  /** 首次身份绑定确认的持久化存储（Electron 宿主注入文件存储；测试可注入内存存储） */
+  identityStore?: IdentityStore
+  /** true 时首次绑定（无已确认基线）不自动信任，需用户确认后才允许发送 */
+  requireIdentityConfirm?: boolean
 }
 
 interface Entry {
@@ -46,6 +58,16 @@ interface Entry {
   hasMoreHistory: boolean
   /** 待发送附件（内容只在主进程内存） */
   attachments: Map<string, { info: PendingAttachmentInfo; input: PendingAttachmentInput }>
+  /** 身份绑定确认状态 */
+  identityStatus?: 'pending' | 'confirmed' | 'mismatch'
+  identityPending?: { userId: string; conversationId: string }
+  /** 服务端未读数（来自 chat.unread_count） */
+  serverUnread?: number
+  serverUnreadSeenAt?: number
+  /** 当前选中的会话（'main' 或旁聊 session_id） */
+  conversationId: string
+  /** 会话列表（主聊天 + 旁聊） */
+  sessions?: ChatSessionInfo[]
 }
 
 const MAX_OLDER = 300
@@ -118,7 +140,8 @@ export class ChatManager {
       disposed: false,
       older: [],
       hasMoreHistory: true,
-      attachments: new Map()
+      attachments: new Map(),
+      conversationId: 'main'
     }
     const batch: SnapshotBatch = batchSnapshots<ChatSnapshot>(
       (snap) => {
@@ -141,7 +164,13 @@ export class ChatManager {
   }
 
   private build(accountId: string, entry: Entry | undefined): ChatSnapshot {
-    if (!entry || !entry.session) return unavailableSnapshot(accountId, entry?.error || this.reason(accountId))
+    if (!entry || !entry.session) {
+      const snap = unavailableSnapshot(accountId, entry?.error || this.reason(accountId))
+      if (entry?.identityStatus) snap.identityStatus = entry.identityStatus
+      if (entry?.identityPending) snap.identityPending = { ...entry.identityPending }
+      if (entry?.sessions) snap.sessions = entry.sessions.map((x) => ({ ...x }))
+      return snap
+    }
     const s = entry.session
     const view = s.view()
     const turns: Record<string, string> = {}
@@ -158,6 +187,11 @@ export class ChatManager {
       conversationId: s.binding.conversationId,
       epoch: s.binding.epoch,
       ...(s.binding.userId ? { identity: s.binding.userId } : {}),
+      ...(entry.identityStatus ? { identityStatus: entry.identityStatus } : {}),
+      ...(entry.identityPending ? { identityPending: { ...entry.identityPending } } : {}),
+      ...(entry.serverUnread != null ? { serverUnread: entry.serverUnread } : {}),
+      ...(entry.serverUnreadSeenAt != null ? { serverUnreadSeenAt: entry.serverUnreadSeenAt } : {}),
+      ...(entry.sessions ? { sessions: entry.sessions.map((x) => ({ ...x })) } : {}),
       connection: s.connection,
       syncing: !!s.sync,
       error: entry.error ?? s.error ?? null,
@@ -207,7 +241,34 @@ export class ChatManager {
 
   private async bindSession(entry: Entry, saved?: ReturnType<ChatSession['checkpoint']>): Promise<ChatSession> {
     for (let i = 0; i < 3; i++) {
-      const nb = await entry.transport.bind(entry.accountId)
+      const targetConv = entry.conversationId ?? 'main'
+      const nb =
+        entry.transport.bindConversation && targetConv !== 'main'
+          ? await entry.transport.bindConversation(entry.accountId, targetConv)
+          : await entry.transport.bind(entry.accountId)
+      const actual =
+        targetConv === 'main'
+          ? { userId: nb.userId, conversationId: nb.conversationId }
+          : { userId: nb.userId, conversationId: 'main' }
+      if (entry.channel === 'lightweight') {
+        const stored = this.opts.identityStore?.get(entry.accountId) ?? null
+        if (stored && (stored.userId !== actual.userId || stored.conversationId !== actual.conversationId)) {
+          entry.identityStatus = 'mismatch'
+          entry.identityPending = actual
+          try {
+            entry.transport.removeAccount?.(entry.accountId)
+          } catch {}
+          throw new Error('IDENTITY_MISMATCH')
+        }
+        if (!stored && this.opts.requireIdentityConfirm) {
+          entry.identityStatus = 'pending'
+          entry.identityPending = actual
+        } else {
+          if (!stored) this.opts.identityStore?.set(entry.accountId, actual)
+          entry.identityStatus = 'confirmed'
+          entry.identityPending = undefined
+        }
+      }
       // #4：核对真实登录身份与主会话；变化时隔离旧数据并拒绝继续使用
       if (saved?.userId && nb.userId !== saved.userId) {
         try {
@@ -255,6 +316,14 @@ export class ChatManager {
       s.apply(e)
       entry.error = null
       this.log(entry.accountId, 'sync', Date.now() - t0)
+      // 服务端未读（只读，主会话）；失败不影响历史同步
+      if (entry.transport.unreadCount && (s.binding.conversationId ?? 'main') === 'main') {
+        try {
+          const u = await entry.transport.unreadCount(s.binding)
+          entry.serverUnread = u.unreadCount
+          if (u.seenAtMs != null) entry.serverUnreadSeenAt = u.seenAtMs
+        } catch {}
+      }
       this.publishEvent(entry, e)
       this.maybePause(entry)
     } catch (err) {
@@ -307,6 +376,8 @@ export class ChatManager {
                 ? '登录已失效（LOGIN_REQUIRED）：请重新登录后再使用轻量聊天。'
                 : '无法核对当前登录身份（IDENTITY_UNKNOWN）：已暂停发送，请重新登录或稍后重试。'
         this.log(entry.accountId, 'identity-blocked')
+      } else if (msg.startsWith('GATEWAY_RV_CHALLENGE_UNSUPPORTED')) {
+        entry.error = '云端会话要求恢复挑战（RV challenge），当前轻量通道暂不支持；请在官方网页处理或联系支持。'
       } else {
         entry.error = `连接失败：${msg}`
       }
@@ -395,6 +466,9 @@ export class ChatManager {
     return this.enqueue(entry, async () => {
       const fail = (error: string) => ({ ok: false, error, snapshot: this.build(accountId, entry) })
       if (!entry.session || !entry.stop) await this.resume(entry)
+      if (entry.channel === 'lightweight' && entry.identityStatus === 'pending') {
+        return fail('请先核对并确认当前登录身份绑定后再发送')
+      }
       const s = entry.session
       if (!s) return fail(entry.error ?? '通道尚未就绪')
       const normalized = text.replace(/\r\n/g, '\n')
@@ -592,6 +666,166 @@ export class ChatManager {
     return entry.transport.fetchResource(entry.session.binding, resourceId, opts)
   }
 
+  private async refreshSessionsInternal(entry: Entry): Promise<void> {
+    const s = entry.session
+    if (!s || !entry.transport.listSessions) return
+    try {
+      const list = await entry.transport.listSessions(s.binding)
+      entry.sessions = list
+    } catch {
+      this.log(entry.accountId, 'sessions-error')
+    }
+  }
+
+  /** 拉取会话列表（主聊天 + 旁聊） */
+  listSessions(accountId: string): Promise<ChatSnapshot> {
+    const entry = this.entries.get(accountId)
+    if (!entry || !entry.session) return Promise.resolve(this.snapshot(accountId))
+    return this.enqueue(entry, async () => {
+      await this.refreshSessionsInternal(entry)
+      this.publishNow(entry)
+      return this.build(accountId, entry)
+    })
+  }
+
+  private async doSwitchSession(entry: Entry, rawConversationId: string): Promise<{ ok: boolean; error?: string }> {
+    const target = rawConversationId === 'main' ? 'main' : rawConversationId.trim()
+    if (!target || target.length > 160) return { ok: false, error: '会话标识无效' }
+    const current = entry.session?.binding.conversationId ?? entry.conversationId ?? 'main'
+    if (current === target) return { ok: true }
+    const s = entry.session
+    if (s) {
+      // 只阻止本机正在进行的发送/未结束气泡；服务端后台工具/审批可切换回来后靠历史核对
+      const hasOpenMessage = s.messages.some((m) => m.role !== 'user' && !m.ended)
+      const hasPendingSend = s.sends.some((x) => x.phase === 'observed' || x.phase === 'submitted')
+      if (hasOpenMessage || hasPendingSend) {
+        return { ok: false, error: '当前会话有进行中回复或未确认发送，暂不能切换会话' }
+      }
+    }
+    if (entry.attachments.size) return { ok: false, error: '请先发送或移除待发附件后再切换会话' }
+    entry.stop?.()
+    entry.stop = undefined
+    entry.session = undefined
+    entry.binding = undefined
+    entry.older = []
+    entry.hasMoreHistory = true
+    entry.error = null
+    entry.serverUnread = undefined
+    entry.serverUnreadSeenAt = undefined
+    entry.conversationId = target
+    try {
+      entry.transport.releaseAccount?.(entry.accountId)
+    } catch {}
+    if (entry.visible) await this.resume(entry)
+    await this.refreshSessionsInternal(entry)
+    this.publishNow(entry)
+    return { ok: true }
+  }
+
+  /** 切换会话（主聊天 / 旁聊） */
+  switchSession(
+    accountId: string,
+    conversationId: string
+  ): Promise<{ ok: boolean; error?: string; snapshot: ChatSnapshot }> {
+    const entry = this.ensureEntry(accountId)
+    if (!entry) return Promise.resolve({ ok: false, error: '尚无可用轻量通信通道', snapshot: this.snapshot(accountId) })
+    return this.enqueue(entry, async () => {
+      const r = await this.doSwitchSession(entry, String(conversationId ?? 'main'))
+      return { ...r, snapshot: this.build(accountId, entry) }
+    })
+  }
+
+  /** 新建旁聊会话并切换过去 */
+  createSession(
+    accountId: string,
+    title?: string
+  ): Promise<{ ok: boolean; error?: string; snapshot: ChatSnapshot }> {
+    const entry = this.ensureEntry(accountId)
+    if (!entry) return Promise.resolve({ ok: false, error: '尚无可用轻量通信通道', snapshot: this.snapshot(accountId) })
+    return this.enqueue(entry, async () => {
+      const fail = (error: string) => ({ ok: false, error, snapshot: this.build(accountId, entry) })
+      if (!entry.session || !entry.stop) await this.resume(entry)
+      const s = entry.session
+      if (!s) return fail(entry.error ?? '通道尚未就绪')
+      if (!entry.transport.startSession) return fail('当前通道不支持新建旁聊')
+      try {
+        const sid = await entry.transport.startSession(s.binding, typeof title === 'string' ? title : undefined)
+        const sw = await this.doSwitchSession(entry, sid)
+        if (!sw.ok) return fail(sw.error ?? '切换到新会话失败')
+        await this.refreshSessionsInternal(entry)
+        this.publishNow(entry)
+        return { ok: true, snapshot: this.build(accountId, entry) }
+      } catch (err) {
+        return fail(`新建旁聊失败：${errText(err)}`)
+      }
+    })
+  }
+
+  /** 标记当前会话已读（服务端 chat.mark_seen）；返回更新后的快照 */
+  markSeen(accountId: string): Promise<ChatSnapshot> {
+    const entry = this.entries.get(accountId)
+    if (!entry || !entry.session) return Promise.resolve(this.snapshot(accountId))
+    return this.enqueue(entry, async () => {
+      const s = entry.session
+      if (!s || !entry.transport.markSeen) return this.build(accountId, entry)
+      try {
+        const r = await entry.transport.markSeen(s.binding)
+        if (r.ok) {
+          entry.serverUnread = 0
+          const conv = s.binding.conversationId
+          if (entry.sessions) {
+            entry.sessions = entry.sessions.map((x) =>
+              conv === 'main' ? (x.isPrimary ? { ...x, unreadCount: 0 } : x) : x.sessionId === conv ? { ...x, unreadCount: 0 } : x
+            )
+          }
+          this.publishNow(entry)
+        }
+      } catch (err) {
+        this.log(accountId, 'mark-seen-error')
+        void err
+      }
+      return this.build(accountId, entry)
+    })
+  }
+
+  /** 刷新服务端未读数（只读 chat.unread_count） */
+  refreshUnread(accountId: string): Promise<ChatSnapshot> {
+    const entry = this.entries.get(accountId)
+    if (!entry || !entry.session) return Promise.resolve(this.snapshot(accountId))
+    return this.enqueue(entry, async () => {
+      const s = entry.session
+      if (s && entry.transport.unreadCount) {
+        try {
+          const u = await entry.transport.unreadCount(s.binding)
+          entry.serverUnread = u.unreadCount
+          if (u.seenAtMs != null) entry.serverUnreadSeenAt = u.seenAtMs
+          this.publishNow(entry)
+        } catch {}
+      }
+      return this.build(accountId, entry)
+    })
+  }
+
+  /** 用户确认首次绑定（或身份变化后核对新身份）：持久化基线并恢复会话 */
+  confirmIdentity(accountId: string): Promise<ChatSnapshot> {
+    const entry = this.ensureEntry(accountId)
+    if (!entry) return Promise.resolve(this.snapshot(accountId))
+    return this.enqueue(entry, async () => {
+      const pending = entry.identityPending
+      if (!pending) {
+        if (entry.identityStatus === 'confirmed') return this.build(accountId, entry)
+        throw new Error('NO_PENDING_IDENTITY')
+      }
+      this.opts.identityStore?.set(accountId, pending)
+      entry.identityStatus = 'confirmed'
+      entry.identityPending = undefined
+      entry.error = null
+      if (!entry.session) await this.resume(entry)
+      this.publishNow(entry)
+      return this.build(accountId, entry)
+    })
+  }
+
   remove(accountId: string): void {
     const entry = this.entries.get(accountId)
     if (!entry) return
@@ -602,6 +836,7 @@ export class ChatManager {
     entry.batch.close()
     this.entries.delete(accountId)
     entry.transport.removeAccount?.(accountId)
+    this.opts.identityStore?.clear(accountId)
     this.log(accountId, 'remove')
     this.opts.onSnapshot(accountId, this.build(accountId, undefined))
   }

@@ -3,7 +3,12 @@
 import { readFileSync, writeFileSync, mkdirSync, chmodSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { Binding, ChatEvent, ChatTransport, History, HistoryQuery, Message, Payload, Send, Work } from '../model.ts'
-import { ATTACHMENT_LIMITS, type AttachmentInfo, type PendingAttachmentInput } from '../../../shared/chat.ts'
+import {
+  ATTACHMENT_LIMITS,
+  type AttachmentInfo,
+  type ChatSessionInfo,
+  type PendingAttachmentInput
+} from '../../../shared/chat.ts'
 import { GatewayClient, type GatewayFetch, type HttpRequestInit, type HttpResult } from './gateway.ts'
 import {
   attachmentsFrom,
@@ -184,6 +189,8 @@ interface State {
   approvals: Map<string, string>
   /** 生成物资源引用（resourceId → 内部路径/URL，不含文件内容） */
   resources: Map<string, ResourceRef>
+  /** 主会话的 thread_id（chat.unread_count 返回，chat.mark_seen 需要） */
+  unreadThreadId: string | null
   activeTools: Map<string, { turnId: string; kind: 'tool' | 'subtask' }>
   turnEnded: Set<string>
   deviceId: string
@@ -297,7 +304,10 @@ export class LightweightChatTransport implements ChatTransport {
       return { ok: false, code: msg === 'LOGIN_REQUIRED' ? 'LOGIN_REQUIRED' : 'IDENTITY_UNKNOWN' }
     }
     if (id.userId !== st.binding.userId) return { ok: false, code: 'IDENTITY_MISMATCH' }
-    if ((id.conversationId ?? 'main') !== st.binding.conversationId) return { ok: false, code: 'CONVERSATION_CHANGED' }
+    // 旁聊会话 id 来自 sessions.list，与 /api/auth/check 的默认主会话不同，不能拿默认主会话直接比较
+    if (st.binding.conversationId === 'main' && (id.conversationId ?? 'main') !== 'main') {
+      return { ok: false, code: 'CONVERSATION_CHANGED' }
+    }
     return { ok: true }
   }
 
@@ -338,14 +348,23 @@ export class LightweightChatTransport implements ChatTransport {
   }
 
   async bind(accountId: string): Promise<Binding & { userId: string }> {
+    return this.doBind(accountId, '')
+  }
+
+  async bindConversation(accountId: string, conversationId: string): Promise<Binding & { userId: string }> {
+    return this.doBind(accountId, conversationId)
+  }
+
+  private async doBind(accountId: string, requested: string): Promise<Binding & { userId: string }> {
     this.closeAccount(accountId)
     const epoch = (this.epochs.get(accountId) ?? 0) + 1
     this.epochs.set(accountId, epoch)
     const identity = await this.identityFor(accountId)
     const deviceId = await this.deviceIdFor(accountId)
+    const requestedConv = typeof requested === 'string' && requested.trim() ? requested.trim() : ''
     const binding: Binding = {
       accountId,
-      conversationId: identity.conversationId ?? 'main',
+      conversationId: requestedConv || identity.conversationId || 'main',
       epoch,
       userId: identity.userId
     }
@@ -372,6 +391,7 @@ export class LightweightChatTransport implements ChatTransport {
       verified: new Map(),
       approvals: new Map(),
       resources: new Map(),
+      unreadThreadId: null,
       activeTools: new Map(),
       turnEnded: new Set(),
       deviceId,
@@ -502,8 +522,10 @@ export class LightweightChatTransport implements ChatTransport {
     }
     st.client = client
     try {
+      const conv = st.binding.conversationId ?? 'main'
+      const subBody = conv !== 'main' ? { delta_stream: true, session_id: conv } : {}
       await client.openStream(
-        { verb: 'POST', path: '/chat/subscribe', body: {}, timeoutMs: 20_000 },
+        { verb: 'POST', path: '/chat/subscribe', body: subBody, timeoutMs: 20_000 },
         (d) => this.onSubData(st, gen, d)
       )
     } catch (err) {
@@ -566,7 +588,15 @@ export class LightweightChatTransport implements ChatTransport {
     } catch (err) {
       // #7：历史读取/重连失败后释放本次新建的连接与订阅，再退避重试
       if (st.client) this.dropClient(st)
-      this.log(st.accountId, 'reconnect-failed', { err: String(err instanceof Error ? err.message : err).slice(0, 100) })
+      const msg = err instanceof Error ? err.message : String(err)
+      this.log(st.accountId, 'reconnect-failed', { err: msg.slice(0, 100) })
+      if (msg.startsWith('GATEWAY_RV_CHALLENGE_UNSUPPORTED')) {
+        // 站点升级后的 confidential/RV challenge 信封：明确报错并停止自动重试
+        st.blockedReason = 'GATEWAY_RV_CHALLENGE_UNSUPPORTED'
+        this.emit(st, { event: 'connection.changed', state: 'unknown' })
+        this.emit(st, { event: 'stream.interrupted', code: 'GATEWAY_RV_CHALLENGE_UNSUPPORTED' })
+        return
+      }
       if (!st.disposed && st.listeners.size > 0 && !st.blockedReason) {
         if (st.reconnectTimer) clearTimeout(st.reconnectTimer)
         st.reconnectTimer = setTimeout(() => void this.reconnect(st), this.opts.reconnectMaxDelayMs ?? 4000)
@@ -1291,6 +1321,9 @@ export class LightweightChatTransport implements ChatTransport {
     const client = st.client
     if (!client || !st.connected) throw new Error('GATEWAY_NOT_CONNECTED')
     let path = '/chat/history?limit=30&transcript_mode=messages'
+    if ((st.binding.conversationId ?? 'main') !== 'main') {
+      path += `&session_id=${encodeURIComponent(st.binding.conversationId)}`
+    }
     const before = 'before' in query ? query.before : undefined
     if (before) {
       const seq = st.seqByMessage.get(before)
@@ -1573,10 +1606,12 @@ export class LightweightChatTransport implements ChatTransport {
     }
     st.pending.set(send.sendId, pending)
     try {
+      const streamBody: Record<string, unknown> = { items, node_id: st.deviceId, capabilities: [] }
+      if ((st.binding.conversationId ?? 'main') !== 'main') streamBody.session_id = st.binding.conversationId
       const res = await client.http({
         verb: 'POST',
         path: '/chat/stream',
-        body: { items, node_id: st.deviceId, capabilities: [] },
+        body: streamBody,
         timeoutMs: 60_000
       })
       const data = res.status >= 200 && res.status < 300 ? parseJson(res.text) : null
@@ -1604,6 +1639,130 @@ export class LightweightChatTransport implements ChatTransport {
       this.markSendUnknown(st, send.sendId)
       throw err instanceof Error ? err : new Error(String(err))
     }
+  }
+
+  /** 会话列表（只读）：GET /api/session/list?include_peer_sidechats=true */
+  async listSessions(binding: Binding): Promise<ChatSessionInfo[]> {
+    const st = this.channel(binding)
+    const client = st.client
+    if (!client || !st.connected) throw new Error('NOT_CONNECTED')
+    const res = await client.http({
+      verb: 'GET',
+      path: '/api/session/list?include_peer_sidechats=true',
+      timeoutMs: 15_000
+    })
+    if (res.status < 200 || res.status >= 300) throw new Error(`SESSIONS_HTTP_${res.status}`)
+    const body = parseJson(res.text) ?? {}
+    if (body.ok === false) throw new Error('SESSIONS_FAILED')
+    const result = obj(body.result) ?? obj(body.data) ?? body
+    const arr = Array.isArray(result.sessions) ? result.sessions : Array.isArray(body.sessions) ? body.sessions : []
+    const out: ChatSessionInfo[] = []
+    const seen = new Set<string>()
+    for (const raw of arr) {
+      const o = obj(raw)
+      if (!o) continue
+      const sid = str(o.session_id) ?? str(o.sessionId)
+      if (!sid || seen.has(sid)) continue
+      seen.add(sid)
+      const isPrimary = o.is_primary === true
+      const title = (str(o.title) ?? (isPrimary ? '主聊天' : '旁聊')).slice(0, 120)
+      out.push({
+        sessionId: sid,
+        title,
+        isPrimary,
+        isThread: o.is_thread === true,
+        unreadCount: num(o.unread_count) ?? 0,
+        ...(o.pinned === true ? { pinned: true } : {}),
+        ...(o.archived === true ? { archived: true } : {}),
+        ...(num(o.updated_at_ms) != null ? { updatedAt: num(o.updated_at_ms) } : {})
+      })
+      if (out.length >= 60) break
+    }
+    out.sort((a, b) => {
+      if (a.isPrimary !== b.isPrimary) return a.isPrimary ? -1 : 1
+      if ((b.pinned === true ? 1 : 0) !== (a.pinned === true ? 1 : 0)) return b.pinned ? 1 : -1
+      return (b.updatedAt ?? 0) - (a.updatedAt ?? 0)
+    })
+    return out
+  }
+
+  /** 新建旁聊会话：POST /session/start（可随后 rename） */
+  async startSession(binding: Binding, title?: string): Promise<string> {
+    const st = this.channel(binding)
+    const client = st.client
+    if (!client || !st.connected) throw new Error('NOT_CONNECTED')
+    const res = await client.http({
+      verb: 'POST',
+      path: '/session/start',
+      body: { method: '/api/session/start', params: { origin: 'fresh', lifecycle: 'persistent' } },
+      timeoutMs: 15_000
+    })
+    if (res.status < 200 || res.status >= 300) throw new Error(`SESSION_START_HTTP_${res.status}`)
+    const body = parseJson(res.text) ?? {}
+    if (body.ok === false) throw new Error('SESSION_START_FAILED')
+    const result = obj(body.result) ?? obj(body.data) ?? obj(body.session) ?? body
+    const sid =
+      str(result.session_id) ??
+      str(result.sessionId) ??
+      str(result.id) ??
+      str(obj(result.session)?.session_id) ??
+      str(obj(body.data)?.session_id)
+    if (!sid) throw new Error('SESSION_START_NO_ID')
+    const cleanTitle = (title ?? '').trim().slice(0, 120)
+    if (cleanTitle) {
+      try {
+        await client.http({
+          verb: 'POST',
+          path: '/session/rename',
+          body: { session_id: sid, title: cleanTitle },
+          timeoutMs: 8_000
+        })
+      } catch {}
+    }
+    return sid
+  }
+
+  /** 服务端未读数（只读）：GET /chat/unread-count */
+  async unreadCount(binding: Binding): Promise<{ threadId?: string; unreadCount: number; seenAtMs?: number }> {
+    const st = this.channel(binding)
+    const client = st.client
+    if (!client || !st.connected) throw new Error('NOT_CONNECTED')
+    const res = await client.http({ verb: 'GET', path: '/chat/unread-count', timeoutMs: 10_000 })
+    if (res.status < 200 || res.status >= 300) throw new Error(`UNREAD_HTTP_${res.status}`)
+    const body = parseJson(res.text) ?? {}
+    const result = obj(body.result) ?? obj(body.data) ?? body
+    const threadId = str(result.thread_id)
+    if (threadId) st.unreadThreadId = threadId
+    const seenAtMs = num(result.seen_at_ms)
+    return {
+      ...(threadId ? { threadId } : {}),
+      unreadCount: num(result.unread_count) ?? 0,
+      ...(seenAtMs != null ? { seenAtMs } : {})
+    }
+  }
+
+  /** 标记已读：POST /api/chat/{thread_id}/seen（thread_id 由 unread_count 取回，主会话缺失时先查一次） */
+  async markSeen(binding: Binding): Promise<{ ok: boolean }> {
+    const st = this.channel(binding)
+    const client = st.client
+    if (!client || !st.connected) throw new Error('NOT_CONNECTED')
+    let tid = st.unreadThreadId
+    if (!tid) {
+      if ((st.binding.conversationId ?? 'main') !== 'main') tid = st.binding.conversationId
+      else {
+        const u = await this.unreadCount(binding)
+        tid = u.threadId ?? st.unreadThreadId
+      }
+    }
+    if (!tid) return { ok: false }
+    const res = await client.http({
+      verb: 'POST',
+      path: `/api/chat/${encodeURIComponent(tid)}/seen`,
+      body: {},
+      timeoutMs: 10_000
+    })
+    if (res.status < 200 || res.status >= 300) throw new Error(`MARK_SEEN_HTTP_${res.status}`)
+    return { ok: true }
   }
 
   /** 大附件分块上传：POST /fs/write（256KB/块，首块 overwrite+create_parent，其余 append） */

@@ -364,10 +364,14 @@ export function App(): React.JSX.Element {
       ) {
         a.busy++
       }
-      const seen = chatSeen[id]
-      if (seen) {
-        const idx = snap.messages.findIndex((x) => x.messageId === seen)
-        if (idx >= 0) a.unread += snap.messages.slice(idx + 1).filter((x) => x.role === 'assistant').length
+      if (typeof snap.serverUnread === 'number' && snap.serverUnread > 0) {
+        a.unread += snap.serverUnread
+      } else {
+        const seen = chatSeen[id]
+        if (seen) {
+          const idx = snap.messages.findIndex((x) => x.messageId === seen)
+          if (idx >= 0) a.unread += snap.messages.slice(idx + 1).filter((x) => x.role === 'assistant').length
+        }
       }
     }
     return m
