@@ -140,6 +140,8 @@ app.whenReady().then(async () => {
     assert.ok(!settingLabels.some((t) => t.includes(removed)), `设置里应删除：${removed}`)
   }
   assert.ok(settingLabels.some((t) => t.includes('定时刷新额度')))
+  assert.ok(settingLabels.some((t) => t.includes('当前 App 内存占用')), '通用中应列出当前 App 内存占用')
+  assert.ok(await waitFor(async () => (await run("document.querySelector('.set-main').innerText")).includes('主进程'), 5000, '内存进程列表'), '应列出进程内存明细')
   const settingsWidth = await run("document.querySelector('.set-window').getBoundingClientRect().width")
   assert.ok(settingsWidth >= 820, `设置窗口应更宽，实际 ${settingsWidth}`)
   await run("document.querySelector('.set-close').click()")

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import type { AppConfig, ProcMetric } from '../../../shared/types'
 
 /** 主进程推来的更新进度（见 src/main/updater.ts） */
 export type UpdateState =
@@ -16,6 +17,20 @@ interface Props {
   onAutoRefreshMin: (n: number) => void
   /** 当前账号数，仅用于「关于」里的一句话 */
   accountCount: number
+  /** 当前 App 进程内存/CPU 快照 */
+  metrics?: ProcMetric[]
+  accounts?: AppConfig['accounts']
+}
+
+const PROCESS_LABELS: Record<string, string> = {
+  Browser: '主进程',
+  Tab: '窗口界面',
+  GPU: 'GPU 进程',
+  Utility: '工具进程',
+  Zygote: 'Zygote 进程',
+  Renderer: '渲染进程',
+  'Pepper Plugin': '插件进程',
+  'Pepper Plugin Broker': '插件中转进程'
 }
 
 type Section = 'general' | 'update' | 'about'
@@ -105,7 +120,9 @@ export function SettingsDialog({
   updateState,
   autoRefreshMin,
   onAutoRefreshMin,
-  accountCount
+  accountCount,
+  metrics = [],
+  accounts = {}
 }: Props): React.JSX.Element | null {
   const [section, setSection] = useState<Section>('general')
   const [version, setVersion] = useState('')
@@ -184,11 +201,35 @@ export function SettingsDialog({
 
           <div className="set-body">
             {section === 'general' && (
-              <div className="set-group">
-                <Row stacked label="定时刷新额度" desc="聊天账号无网页时由主进程离屏串行读取；手动刷新可立即读取。">
-                  <Segmented value={autoRefreshMin} choices={REFRESH_CHOICES} onChange={onAutoRefreshMin} />
-                </Row>
-              </div>
+              <>
+                <div className="set-group">
+                  <Row stacked label="定时刷新额度" desc="聊天账号无网页时由主进程离屏串行读取；手动刷新可立即读取。">
+                    <Segmented value={autoRefreshMin} choices={REFRESH_CHOICES} onChange={onAutoRefreshMin} />
+                  </Row>
+                </div>
+                <div className="set-group">
+                  <Row
+                    label="当前 App 内存占用"
+                    desc={`共 ${metrics.length} 个进程 · 每 15 秒刷新，统计口径与活动监视器不同`}
+                  >
+                    <span className="set-value mem-total">
+                      {metrics.reduce((sum, m) => sum + m.memMB, 0)} MB
+                    </span>
+                  </Row>
+                  {metrics.length === 0 ? (
+                    <Row label="正在统计当前内存占用…" />
+                  ) : (
+                    metrics.map((m) => {
+                      const role = m.account ? accounts[m.account]?.name ?? '账号进程' : PROCESS_LABELS[m.kind] ?? m.kind
+                      return (
+                        <Row key={m.pid} label={role} desc={`PID ${m.pid}${m.cpu ? ` · CPU ${m.cpu}%` : ''}`}>
+                          <span className="set-value">{m.memMB} MB</span>
+                        </Row>
+                      )
+                    })
+                  )}
+                </div>
+              </>
             )}
 
             {section === 'update' && (

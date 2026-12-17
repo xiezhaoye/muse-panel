@@ -231,24 +231,18 @@ export function resetLabel(
 ): string | null {
   if (resetDate) {
     const target = nextWeeklyReset(resetDate, resetTime, now)
-    if (target && !resetTime?.match(/^(\d{1,2}):(\d{2})$/)) {
-      // 只有日期没有时刻：按日历天数说，别编造小时数
+    if (target) {
+      const tm = resetTime?.match(/^(\d{1,2}):(\d{2})$/)
+      const hhmm = tm ? `${String(Number(tm[1])).padStart(2, '0')}:${tm[2]}` : '00:00'
       const d0 = new Date(now)
       d0.setHours(0, 0, 0, 0)
       const d1 = new Date(target)
       d1.setHours(0, 0, 0, 0)
-      const days = Math.round((d1.getTime() - d0.getTime()) / 86_400_000)
-      return days <= 0 ? '今天重置' : days === 1 ? '明天重置' : `${days}天后重置`
-    }
-    if (target) {
-      const diffMs = target.getTime() - now
-      const totalMin = Math.floor(diffMs / 60_000)
-      const days = Math.floor(totalMin / 1440)
-      const hours = Math.floor((totalMin % 1440) / 60)
-      const mins = totalMin % 60
-      if (days > 0) return hours > 0 ? `${days}天${hours}小时后重置` : `${days}天后重置`
-      if (hours > 0) return mins > 0 ? `${hours}小时${mins}分后重置` : `${hours}小时后重置`
-      return mins > 0 ? `${mins}分后重置` : '即将重置'
+      const days = Math.round((d1.getTime() - d0.getTime()) / DAY_MS)
+      if (days <= 0) return `今天 ${hhmm} 重置`
+      if (days === 1) return `明天 ${hhmm} 重置`
+      if (days === 2) return `后天 ${hhmm} 重置`
+      return `${target.getMonth() + 1}月${target.getDate()}日 ${hhmm} 重置`
     }
   }
   const tm = resetTime?.match(/^(\d{1,2}):(\d{2})$/)

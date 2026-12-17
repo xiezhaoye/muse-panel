@@ -1,6 +1,7 @@
 import {
   app,
   BrowserWindow,
+  clipboard,
   dialog,
   ipcMain,
   Menu,
@@ -392,6 +393,11 @@ function registerIpc(): void {
   ipcMain.handle('chat:verify', (e, id, sendId) => chatApi(e).verify(knownAccount(id), String(sendId ?? '')))
   ipcMain.handle('chat:older', (e, id) => chatApi(e).loadOlder(knownAccount(id)))
   ipcMain.handle('chat:search', (e, query, limit) => chatApi(e).search(String(query ?? ''), Number(limit) || 50))
+  ipcMain.handle('clipboard:writeText', (e, text: unknown) => {
+    if (e.sender !== win?.webContents) throw new Error('FORBIDDEN')
+    clipboard.writeText(String(text ?? ''))
+    return true
+  })
   ipcMain.handle('dialog:confirm', async (_e, message: string) => {
     if (!win) return false
     const r = await dialog.showMessageBox(win, { type: 'warning', buttons: ['取消', '确定'], defaultId: 0, cancelId: 0, message })

@@ -36,6 +36,7 @@ const api = {
   clearAccountData: (id: string) => ipcRenderer.invoke('account:clearData', id),
   openLogin: (id: string): Promise<void> => ipcRenderer.invoke('account:openLogin', id),
   confirm: (message: string) => ipcRenderer.invoke('dialog:confirm', message),
+  copyText: (text: string): Promise<boolean> => ipcRenderer.invoke('clipboard:writeText', text),
   notify: (title: string, body: string) => ipcRenderer.send('notify', title, body),
   setTrafficLights: (visible: boolean) => ipcRenderer.send('window:trafficLights', visible),
   // 轻量聊天（P0-B）：只暴露普通数据操作，不开放任意脚本或凭据

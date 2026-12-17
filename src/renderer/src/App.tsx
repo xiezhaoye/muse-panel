@@ -682,6 +682,8 @@ export function App(): React.JSX.Element {
           autoRefreshMin={cfg?.rules.usage.intervalMin ?? 0}
           onAutoRefreshMin={(n) => update((c) => (c.rules.usage.intervalMin = n))}
           accountCount={Object.keys(cfg?.accounts ?? {}).length}
+          metrics={pages.metrics}
+          accounts={cfg?.accounts}
         />
         {updateState.phase !== 'idle' && (
           <div

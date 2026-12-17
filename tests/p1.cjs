@@ -1,6 +1,6 @@
 // P1 UI 回归：新版聊天列（气泡/胶囊输入框/发送按钮）、停止生成、草稿持久化
 // npm run build && node_modules/.bin/electron tests/p1.cjs （使用隔离数据目录与模拟通道）
-const { app, BrowserWindow } = require('electron')
+const { app, BrowserWindow, clipboard } = require('electron')
 const { mkdtempSync, writeFileSync } = require('node:fs')
 const { join } = require('node:path')
 const { tmpdir } = require('node:os')
@@ -115,6 +115,33 @@ app.whenReady().then(async () => {
   assert.ok(await waitFor(async () => await run(`document.querySelectorAll('${col} .chat-pending-chip').length === 0`), 3000), '发送成功后应清空待发送附件')
   assert.ok(await waitFor(async () => (await run(`document.querySelector('${col} .chat-attach-card')?.innerText || ''`)).includes('tiny.png'), 3000), '发送后的用户消息应显示附件卡片')
   await wait(1300)
+
+  // 右键菜单：复制到剪贴板 / 引用到输入框
+  const seedText = await run(`document.querySelector('${col} .chat-msg.assistant').innerText`)
+  await run(`(() => {
+    const el = document.querySelector('${col} .chat-msg.assistant')
+    el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 300, clientY: 260 }))
+    return true
+  })()`)
+  assert.ok(await waitFor(async () => await run(`!!document.querySelector('.chat-ctxmenu')`), 2000), '右键应显示复制/引用菜单')
+  const menuItems = await run("Array.from(document.querySelectorAll('.chat-ctxmenu-item')).map(b => b.textContent)")
+  assert.deepEqual(menuItems, ['复制', '引用'])
+  await run(`Array.from(document.querySelectorAll('.chat-ctxmenu-item')).find(b => b.textContent === '复制').click()`)
+  await wait(200)
+  assert.equal(await clipboard.readText(), seedText, '复制应写入剪贴板原文')
+  await run(`(() => {
+    const el = document.querySelector('${col} .chat-msg.assistant')
+    el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 300, clientY: 260 }))
+    return true
+  })()`)
+  await waitFor(async () => await run(`!!document.querySelector('.chat-ctxmenu')`), 2000)
+  await run(`Array.from(document.querySelectorAll('.chat-ctxmenu-item')).find(b => b.textContent === '引用').click()`)
+  await wait(150)
+  const quoted = await run(`document.querySelector('${col} .chat-input').value`)
+  assert.ok(quoted.startsWith('> 引用：'), '引用应插入输入框提示')
+  assert.ok(quoted.includes('模拟演练'), '引用内容包含被引用消息')
+  assert.equal(await run(`document.activeElement === document.querySelector('${col} .chat-input')`), true, '引用后输入框应聚焦')
+  await setText('')
 
   // 2) 发送后进入流式，出现停止按钮；点击停止后结束气泡且不追加后续片段
   await setText('P1 流式与停止生成')

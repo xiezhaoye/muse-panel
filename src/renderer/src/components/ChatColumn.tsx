@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import type { Account } from '../../../shared/types'
 import type { AttachmentInfo, ChatSnapshot } from '../../../shared/chat'
 import { getDraft, setDraft } from '../chatDraft'
@@ -171,6 +172,8 @@ export function ChatColumn({ account, visible, onSeen }: Props): React.JSX.Eleme
   const [unread, setUnread] = useState(0)
   const [sentFlash, setSentFlash] = useState<string | null>(null)
   const [loginPhase, setLoginPhase] = useState<'idle' | 'detecting' | 'opening'>('idle')
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; text: string } | null>(null)
+  const [toast, setToast] = useState<string | null>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const fileRef = useRef<HTMLInputElement>(null)
@@ -181,6 +184,7 @@ export function ChatColumn({ account, visible, onSeen }: Props): React.JSX.Eleme
   const prevPhases = useRef<Map<string, string>>(new Map())
   const flashTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const autoLoginAttempted = useRef(false)
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   // 订阅主进程推来的快照（只接收本账号）
   useEffect(() => {
@@ -309,6 +313,77 @@ export function ChatColumn({ account, visible, onSeen }: Props): React.JSX.Eleme
     },
     []
   )
+
+  // 右键菜单：点击外部/Esc/切走时收起
+  useEffect(() => {
+    if (!ctxMenu) return
+    const close = (e: Event): void => {
+      if (e.type === 'keydown' && (e as KeyboardEvent).key !== 'Escape') return
+      if (e.type === 'pointerdown') {
+        const t = e.target as Element | null
+        if (t?.closest?.('.chat-ctxmenu')) return
+      }
+      setCtxMenu(null)
+    }
+    window.addEventListener('pointerdown', close, true)
+    window.addEventListener('keydown', close)
+    window.addEventListener('blur', close)
+    window.addEventListener('scroll', close, true)
+    return () => {
+      window.removeEventListener('pointerdown', close, true)
+      window.removeEventListener('keydown', close)
+      window.removeEventListener('blur', close)
+      window.removeEventListener('scroll', close, true)
+    }
+  }, [ctxMenu])
+
+  useEffect(
+    () => () => {
+      if (toastTimer.current) clearTimeout(toastTimer.current)
+    },
+    []
+  )
+
+  const showToast = (text: string): void => {
+    setToast(text)
+    if (toastTimer.current) clearTimeout(toastTimer.current)
+    toastTimer.current = setTimeout(() => setToast(null), 1600)
+  }
+
+  const openMsgMenu = (e: React.MouseEvent, text: string): void => {
+    e.preventDefault()
+    if (!text.trim()) return
+    setCtxMenu({ x: e.clientX, y: e.clientY, text })
+  }
+
+  const copyMessage = async (text: string): Promise<void> => {
+    setCtxMenu(null)
+    try {
+      await window.panel.copyText(text)
+      showToast('已复制')
+    } catch (e) {
+      setActionError(String(e))
+    }
+  }
+
+  const quoteMessage = (text: string): void => {
+    setCtxMenu(null)
+    const lines = text
+      .trim()
+      .split(/\r?\n/)
+      .slice(0, 4)
+      .map((line) => `> ${line.length > 160 ? line.slice(0, 160) + '…' : line}`)
+      .join('\n')
+    const next = `> 引用：\n${lines}\n\n${draft}`
+    updateDraft(next)
+    requestAnimationFrame(() => {
+      const el = inputRef.current
+      if (!el) return
+      el.focus()
+      const len = el.value.length
+      el.setSelectionRange(len, len)
+    })
+  }
 
   // 向上按需加载更早历史；加载后保持当前阅读位置
   const loadOlder = async (): Promise<void> => {
@@ -549,7 +624,7 @@ export function ChatColumn({ account, visible, onSeen }: Props): React.JSX.Eleme
             )}
             {snap.older.map((m) => (
               <div key={m.messageId} className={`chat-row ${m.role} older`}>
-                <div className={`chat-msg ${m.role}`}>
+                <div className={`chat-msg ${m.role}`} onContextMenu={(e) => openMsgMenu(e, m.text)}>
                   <MessageBody text={m.text} />
                   <AttachmentCards items={m.attachments} hasAttachment={m.hasAttachment} />
                 </div>
@@ -562,7 +637,10 @@ export function ChatColumn({ account, visible, onSeen }: Props): React.JSX.Eleme
                 <div key={m.messageId} className="chat-msg-group">
                   {showTime && <div className="chat-time">{formatTime(m.at)}</div>}
                   <div className={`chat-row ${m.role}`}>
-                    <div className={`chat-msg ${m.role}${m.role === 'assistant' && !m.ended && !m.text ? ' typing' : ''}`}>
+                    <div
+                      className={`chat-msg ${m.role}${m.role === 'assistant' && !m.ended && !m.text ? ' typing' : ''}`}
+                      onContextMenu={(e) => openMsgMenu(e, m.text)}
+                    >
                       {m.role === 'assistant' && !m.ended && !m.text ? (
                         <div className="chat-typing">
                           <TypingDots />
@@ -594,7 +672,7 @@ export function ChatColumn({ account, visible, onSeen }: Props): React.JSX.Eleme
             {local.map((s) => (
               <div key={s.sendId} className="chat-msg-group">
                 <div className="chat-row user">
-                  <div className="chat-msg user local">
+                  <div className="chat-msg user local" onContextMenu={(e) => openMsgMenu(e, s.text)}>
                     <MessageBody text={s.text} />
                     <AttachmentCards items={s.attachments} hasAttachment={!!s.attachments?.length} />
                     <div className={`chat-send-state ${s.phase}`}>
@@ -737,6 +815,27 @@ export function ChatColumn({ account, visible, onSeen }: Props): React.JSX.Eleme
           </div>
         </>
       )}
+      {ctxMenu &&
+        createPortal(
+          <div
+            className="chat-ctxmenu"
+            style={{
+              left: Math.max(8, Math.min(ctxMenu.x, window.innerWidth - 150)),
+              top: Math.max(8, Math.min(ctxMenu.y, window.innerHeight - 96))
+            }}
+            onPointerDown={(e) => e.stopPropagation()}
+            role="menu"
+          >
+            <button className="chat-ctxmenu-item" onClick={() => void copyMessage(ctxMenu.text)}>
+              复制
+            </button>
+            <button className="chat-ctxmenu-item" onClick={() => quoteMessage(ctxMenu.text)}>
+              引用
+            </button>
+          </div>,
+          document.body
+        )}
+      {toast && <div className="chat-toast">{toast}</div>}
     </div>
   )
 }

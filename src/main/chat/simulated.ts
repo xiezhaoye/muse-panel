@@ -65,7 +65,7 @@ export class SimulatedChatTransport implements ChatTransport {
             text:
               `这是「${accountId}」的模拟演练会话（非真实账号数据）。\n` +
               '没有连接任何 Muse 账号，也不会向 muse.ai 发送消息。\n' +
-              '真实消息请用列头菜单里的「打开完整网页」处理。',
+              '真实消息会通过轻量通道直接发送。',
             ended: true
           }
         ])
