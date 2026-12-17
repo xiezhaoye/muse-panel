@@ -22,7 +22,7 @@ Muse 网页聊天的数据面是私有的 Noise 网关。本机主进程现在�
 4. **用到的路由**（从站点方法表核对）：
    - `POST /api/auth/check`（站点会话校验接口，携带账号分区 Cookie）→ 校验响应含 `viewer_id`（稳定账号身份）与 `session_binding_id`；轻量通道用它核对真实登录身份，拿不到身份时明确报 `IDENTITY_UNKNOWN`/`LOGIN_REQUIRED`，不再用本地 accountId 冒充。
    - `GET /chat/history?limit=30&transcript_mode=messages`（翻页 `before_seq`）→ `{ok:true,result:{channel,chat_events,has_more,transcript_revision}}`；`chat_events` 是事件流：`message.user` / `message.assistant`（含 `display_text`、`display_text_ready`、`seq`、`occurred_at_ms`）、`delta.presentation` 等。
-   - `POST /chat/subscribe`（`{}`）→ HTTP 200 长流，NDJSON 记录：`{type:'res',payload:{agent_id,conn_id,session_id,subscribed:true,…}}` 以及 `{type:'event',event,payload,seq,ts_ms}`。
+   - `POST /chat/subscribe`（`{}`）→ HTTP 200 长流，NDJSON 记录：`{type:'res',payload:{agent_id,conn_id,session_id,subscribed:true,stream_scope:'all',supported_external_content_kinds:[...],…}}` 以及 `{type:'event',event,payload,seq,ts_ms}`。主聊天 ack 的 `session_id` 是实际会话 UUID（如 `963608fe-…`），不是字面 `main`；`channel:"main"`。该流长期存在无响应体结束哨兵；客户端 head 超时（20s）只能在收到响应头前生效，不能按总超时掐断，否则 20 秒后静默丢失全部事件（见交接 §0.3.10）。
    - `POST /chat/stream`（`{items:[{type:'text',text}],node_id,capabilities:[]}`）→ `{channel, message_id, reply_to_message_id, session_id}`（`message_id` 即被接受的用户消息 ID，用于投递核对）。
    - 相关事件：`message.user`；`delta.message_start`（`message_id` 助手消息 ID、`message_seq`）；`delta.text_append`（`text` 增量、`message_seq`）；`delta.message_done`（`status`、`transcript`）；`delta.tool_start` / `delta.tool_done`；`approvals.snapshot`；其余（`agent.status`、`task.status`、`model_lock.updated`、`widget.state_updated` 等）暂忽略。
    - 数据不做 zstd 压缩协商（请求不加压缩头，响应也直接返回未压缩 JSON）。

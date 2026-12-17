@@ -1,13 +1,13 @@
 # Muse Panel 轻量聊天与流式对话 · 开发交接
 
-2026-12-17（M1 试用反馈修复后更新）　｜　目标平台：macOS（测试/验收机器为 **M4**；M1 仅做试用包现场只读复核）　｜　状态：**网关（轻量聊天）固定模式；P1/UI、生成物预览/下载、大附件上传、身份确认、审批官方窗口、服务端未读、多会话/旁聊/旁聊管理、P2 真实验收与 M1 试用反馈修复完成；版本 0.4.0 已本地构建，代码已推送到 GitHub `main`（`1c2fbad`）；M1 试用包 `/Applications/Muse Panel 试用.app` 已用最新代码重打并启动待复测；按用户指示暂缓 tag/Release/R2/landing 部署与正式 App 覆盖更新；Muse Bridge 本会话后已另行完成轻量网关改造（见 Bridge 仓库 `待办.md`/`交接.md`/`架构.md`，commit `f65f04a`），待真实发送验收。**
+2026-12-17（M1 试用反馈修复后更新）　｜　目标平台：macOS（测试/验收机器为 **M4**；M1 仅做试用包现场只读复核）　｜　状态：**网关（轻量聊天）固定模式；P1/UI、生成物预览/下载、大附件上传、身份确认、审批官方窗口、服务端未读、多会话/旁聊/旁聊管理、P2 真实验收、M1 试用反馈修复与订阅长连接修复完成；版本 0.4.0 已本地构建，代码已推送到 GitHub `main`（`b79b7f8`）；M1 试用包 `/Applications/Muse Panel 试用.app` 用最新代码重打并启动待复测；按用户指示暂缓 tag/Release/R2/landing 部署与正式 App 覆盖更新；Muse Bridge 本会话后已另行完成轻量网关改造（见 Bridge 仓库 `待办.md`/`交接.md`/`架构.md`，commit `f65f04a`），待真实发送验收。**
 
 > **给接手开发的 AI**　先读本节「当前状态/交接要点」；下面保留的原「进展快照」和「本轮代码评审与返工清单」是历史记录（session 1 及本轮早期），其中“打开完整网页/轻量开关/内存模式/固定页面/状态总览”等已被后续用户要求取代，**以本节当前状态为准**。
 
 ## 0. 当前状态与交接要点
 
 ### 0.1 一句话
-Muse Panel 现在**只有固定网关聊天模式**（内部/文档称轻量聊天）：每列由主进程直连 Muse 私有网关（Noise/HTTP-over-Noise），不加载账号网页；账号登录通过独立登录窗口完成，登录成功后自动关闭并重绑。M4 上 7/8 有效账号只读验收 PASS（Emma 401，用户确认不再补登）；M4 真实内存 A–E 对照完成（4 列真实轻量 Footprint 218.5 MiB，比旧版 4 真实网页 1310.9 MiB 降 83.3%）。P1/P2、P2 真实验收、可选项与 M1 试用反馈修复均已完成；m1/M4 `node --test` **82/82**，M4 Electron 回归 `login-window/p1/p2/p3/p3-unconnected/chat/chat8/pages` 全 PASS。M1 试用包已用 `1c2fbad` 重打并启动，等用户复测 yezhu/Allen/Bob 网关连接；发布/正式 App 更新仍暂缓。
+Muse Panel 现在**只有固定网关聊天模式**（内部/文档称轻量聊天）：每列由主进程直连 Muse 私有网关（Noise/HTTP-over-Noise），不加载账号网页；账号登录通过独立登录窗口完成，登录成功后自动关闭并重绑。M4 上 7/8 有效账号只读验收 PASS（Emma 401，用户确认不再补登）；M4 真实内存 A–E 对照完成（4 列真实轻量 Footprint 218.5 MiB，比旧版 4 真实网页 1310.9 MiB 降 83.3%）。P1/P2、P2 真实验收、可选项与 M1 试用反馈修复均已完成；m1/M4 `node --test` **85/85**，M4 Electron 回归 `login-window/p1/p2/p3/p3-unconnected/chat/chat8/pages` 全 PASS。M1 试用包已用 `b79b7f8` 重打并启动，等用户复测；发布/正式 App 更新仍暂缓。
 
 ### 0.2 测试机器与目录约定
 - **后续测试/验证全部在 M4 执行，不在 M1 执行**（用户指定）。
@@ -118,8 +118,22 @@ Muse Panel 现在**只有固定网关聊天模式**（内部/文档称轻量聊�
 - **去掉「轻量/Web 版」措辞，统一称「网关」**：用户可见文案 `连接轻量网关失败`→`网关连接失败`、`正在连接轻量通道`→`正在连接网关`、`当前未启用轻量聊天通道…`→`网关当前未启用。`、`轻量通道尚未连接…`→`网关尚未连接或尚不可用，请点击「加载」重试。`、休眠确认/搜索占位/附件提示/模拟通道说明等同步去掉「轻量」；不再区分“轻量版/Web 版”。
 - **组名数字徽标**：原来只有数字（`未读 N` 的 badge 无标签），现改为 **`N 未读`**（tooltip 「N 条未读新消息」）；组内账号数单独加 `.tab-acc-count` 并带 tooltip「本组 N 个账号」，避免混淆。
 - **组名右键菜单不收起**：为右键菜单添加全屏透明遮罩 `.ctx-backdrop`（z-index 55，菜单 60），点击主界面任意处（pointerdown / 右键）立即收起；保留原 Esc/窗口失焦/外部 pointerdown 关闭逻辑；`tests/p3.cjs` 增加右键菜单 → 点击遮罩收起断言。
-- **测试**：m1/M4 单测 **82/82**（新增 `/fs/raw` 串行队列测试：并发 3 个资源读取 maxActive=1 且成功）；M4 Electron 回归 `login-window/p1/p2/p3/p3-unconnected/chat/chat8/pages` 全 PASS。M1 app IPC 复测 Markdown 读取成功。
+- **测试**：m1/M4 单测 **82/82**（新增 `/fs/raw` 串行队列测试：并发 3 个资源读取 maxActive=1 且成功）；M4 Electron 回归 `login-window/p1/p2/p3/p3-unconnected/chat/chat8/pages` 全 PASS。M1 app IPC 复测 Markdown 读取成功。（后续订阅修复后总计 85/85，见 0.3.10）
 - **M1 试用包与最新复核**：M1 `/Applications/Muse Panel 试用.app` 已用 `1c2fbad` 重新打包并启动（内部 `CFBundleName` 仍 `Muse Panel`、Bundle ID 不变以复用已有账号目录与登录态，仅显示名改为「Muse Panel 试用」，不与正式 App 互相覆盖）；用户待复测 yezhu/Allen/Bob 在 M1 上点「加载」后的网关连接。只读 harness 复核（M1/M4 出口 IP 均 `174.136.205.80`）：M1 对 Bob 原始 WS 升级恢复 101；按当前代码依次连 yezhu 5.2s、Bob 5.2s、Allen（触发 1 次 wake 后 16.7s）均 online。
+
+### 0.3.10 多轮对话显示机制与长连接订阅 20 秒静默失效修复（2026-12-17 晚）
+- **用户反馈**：轻量版 Allen 对话不是最新；用户在 M1 试用包提问「平台晚启动是啥意思？」，服务端已存有该用户消息与 429 字回答（`/chat/history` 可读），但界面未显示。
+- **多轮对话显示机制（修复后）**：
+  1. 首次显示/唤醒/切回可见：`ChatManager` 绑定账号 → `LightweightChatTransport.fetchHistory` 读 `/chat/history?limit=30&transcript_mode=messages`（最近 30 条），按 `seq` 排序、去重后写入 `ChatSession`；更早历史点「加载更早」用 `before_seq` 每次 30 条（本地 `older` 上限 300 条）。
+  2. 实时更新：绑定后打开 `POST /chat/subscribe` 长连接，NDJSON 推送 `message.user` / `message.assistant` / `delta.message_start` / `delta.text_append` / `delta.message_done` / `tool` / `approval` / `task.status`；transport 转成 `message.start` / `text.append` / `text.replace` / `message.end` / `turn.end` 等事件，经 `ChatSession.apply` 按 `messageId`、`revision` 增量合并；遇到 revision/序号缺口置 `sync='overlap'`，重连/恢复时按锚点或整窗历史核对补齐。
+  3. 发送：先本地落 `send.observed`/`send.submitted`，调 `POST /chat/stream` 用返回 `message_id` 在 `send.verified` 中确认；用户消息与流式回答仍由订阅事件和历史同步驱动显示。发送结果未知不自动重发。
+  4. 断线/休眠：不可见且无在途工作时释放订阅；恢复可见重新绑定并拉历史核对；WS 断开自动重连后也按历史补齐。
+- **根因（已修复）**：`GatewayClient.makeChannel` 对 `openStream` 的 20 秒定时器在收到 HTTP 响应头后**没有清除**，导致 `/chat/subscribe` 长连接在连接建立 20 秒后被本地 `failChannel` 标记结束并从 `channels` 表删除；底层 WebSocket 仍开着、`/api/ping` 心跳正常、界面一直显示在线，但之后所有订阅事件被静默丢弃，且没有重连/历史同步。因此启动后 20 秒内发送的第一轮可正常流式显示，之后的下一轮（如 6 分钟后 Allen 的提问）只在服务端落地，界面停留在旧对话。
+- **修复（`b79b7f8`）**：
+  - `src/main/chat/lightweight/gateway.ts`：流式通道定时器仅用于等待响应头；`decoded.kind==='response'` 首次解析到响应头时清除 `ch.timer`；`finish/failChannel` 清定时器并置 null；`openStream` 返回 `done` promise。
+  - `src/main/chat/lightweight/transport.ts`：订阅流 `done` 结束/失败（WebSocket 未断）时主动走 `onDisconnected` 重连并按历史补齐；忽略手动关闭/旧代次。
+  - 测试（新增 3 项，合计 **85/85**）：`tests/gatewayStream.test.mjs` 验证响应头后清除定时器、>超时后仍收 bodyChunk、未响应头仍会超时；`tests/lightweightTransport.test.mjs` 验证订阅流结束后自动重连、历史补齐并继续接收实时事件。mock gateway 增加 `done`/`endSubscription()`。
+- **验证**：M1/M4 typecheck + `node --test` 85/85；M4 `electron-vite build`；M4 Electron 回归 `login-window/p1/p2/p3/p3-unconnected/chat/chat8/pages` 全 PASS。M4 真实只读 Allen 长连接验证：绑定后 `channels=1`、等待 24 秒后仍 `connected=true, channels=1`（修复前 20 秒即被删）、`readHistory` 仍返回 30 条且 includes 最新「平台晚启动是啥意思？」与回答。M1 试用包用 `b79b7f8` 重打并重启。
 
 ## 0.4 当前残留限制 / 未完成（Panel 侧，非本轮阻断）
 - **审批入口**：聊天列内审批提示「等待审批 · 请在 muse.ai 官方网页处理」，并提供「打开官方网页处理」按钮打开独立官方窗口人工处理（不自动审批、不嵌入聊天列）；仍无应用内审批决策 UI。
@@ -162,7 +176,7 @@ Muse Panel 现在**只有固定网关聊天模式**（内部/文档称轻量聊�
 - 真实验收/内存：`149aed7`（M1 唤醒只读 7/8 PASS）；`370ce85`（测试统一 M4 约定）；`c4fff3d`（M1 A–E 初步）；`2bbd939`（M4 部署记录）；`5d8b2a8`（M4 7/8 只读 PASS + M4 A–E 真实结果及原始数据）；`1051c31`（M4 验收结束）。
 - P1/UI：`8e28ccc`（P1 体验+界面改版）；`e14bce7`（加号附件/隐藏归属/气泡灰）；`16a0f09`（发送/生成用户状态动效）；`78d5488`（轻量列额度自动刷新）；`bae9fb5`（状态总览移除/顶部搜索/在线圆点）；`f0f4edb`（固定轻量模式+设置精简）；`711d5af`（新账号登录窗口/菜单设置加宽/移除固定页面）；`1f332f3`（登录自动检测/重置日期只读）；`aff9b97`（设置内存列表/右键复制引用/重置统一时间）。
 - 文档提交：`00fa2b3`、`59174a0`、`d0044aa`、`1fca2b3`、`ee4737c`、`0b76c54`、`7782995`、`af956a9`、`78a5884` 等（对应上述功能的交接/说明更新）。
-- 本轮新增：`6db2d40`（生成物真实预览/下载：`media.ts`、`/fs/raw`、IPC、聊天列预览/下载、66 项测试、真实只读 `RESOURCE REAL PASS`）；`9e41620`（大附件 `/fs/write` 分块上传 + `file_ref`）；`d258db4`（真实选项 widget 提取）；`22729dd`（首次身份绑定确认、审批独立官方窗口、RV challenge 处理、服务端未读、多会话/旁聊、卡片链接、README 与 p3 测试）；`42301c8`（P2 真实验收与版本 0.4.0）；`e2db104`（P2 持续观察结果与验收报告）；`aa37fb6`（旁聊管理 + 卡片链接列表/复杂降级）；`59f032e`（登录窗口自动关闭 + `chat.retry` 强制重绑 + 网关错误提示 + `login-window.cjs`）；`44ed681`（身份确认显示账号名/`/identity` 名称 + 会话菜单打开即刷新旁聊/失败重试）；`c82e97a`/`3cba8e4`（`/fs/raw` 按账号串行队列与真实错误保留、文案统一「网关」、`N 未读` 徽标、组名右键遮罩、每次重试前重复唤醒、82 项测试）；`1c2fbad`（M1 三账号复核与文档）；以上均已推送到 `origin/main`。**未执行**：tag v0.4.0 创建/推送、`landing/release.mjs`（dmg/zip 上传 R2 与 GitHub Release）、landing 部署、M4 `/Applications/Muse Panel.app` 与 M1 正式 App 覆盖更新——按用户指示暂缓；M1 仅 `/Applications/Muse Panel 试用.app` 使用最新构建。
+- 本轮新增：`6db2d40`（生成物真实预览/下载：`media.ts`、`/fs/raw`、IPC、聊天列预览/下载、66 项测试、真实只读 `RESOURCE REAL PASS`）；`9e41620`（大附件 `/fs/write` 分块上传 + `file_ref`）；`d258db4`（真实选项 widget 提取）；`22729dd`（首次身份绑定确认、审批独立官方窗口、RV challenge 处理、服务端未读、多会话/旁聊、卡片链接、README 与 p3 测试）；`42301c8`（P2 真实验收与版本 0.4.0）；`e2db104`（P2 持续观察结果与验收报告）；`aa37fb6`（旁聊管理 + 卡片链接列表/复杂降级）；`59f032e`（登录窗口自动关闭 + `chat.retry` 强制重绑 + 网关错误提示 + `login-window.cjs`）；`44ed681`（身份确认显示账号名/`/identity` 名称 + 会话菜单打开即刷新旁聊/失败重试）；`c82e97a`/`3cba8e4`（`/fs/raw` 按账号串行队列与真实错误保留、文案统一「网关」、`N 未读` 徽标、组名右键遮罩、每次重试前重复唤醒、82 项测试）；`1c2fbad`（M1 三账号复核与文档）；`b79b7f8`（订阅长连接 20 秒静默失效修复 + 多轮显示机制文档/§0.3.10）；以上均已推送到 `origin/main`。**未执行**：tag v0.4.0 创建/推送、`landing/release.mjs`（dmg/zip 上传 R2 与 GitHub Release）、landing 部署、M4 `/Applications/Muse Panel.app` 与 M1 正式 App 覆盖更新——按用户指示暂缓；M1 仅 `/Applications/Muse Panel 试用.app` 使用最新构建。
 
 ### 0.6 下一步（跨 session 计划）
 1. **等用户反馈 M1 试用包复测结果**：`/Applications/Muse Panel 试用.app`（`1c2fbad`）上 yezhu/Allen/Bob 点「加载」是否可连上；若仍失败，继续排查 M1 对 `hatch.metaaivm.com` 的出口/代理/VM 唤醒（Panel 侧触发文案与重试已就绪）。
