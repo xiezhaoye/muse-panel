@@ -88,12 +88,20 @@ Muse Panel 现在**只有轻量聊天模式**：每列由主进程直连 Muse �
 - **剩余未做**：真实物理断网（未切 SSH 网络，改用关闭底层 WebSocket 模拟）、2 小时长测（按用户要求不再追加长测，以 23.4 分钟为准）、复杂 presentation/widget 专用协议（experience/widget_element、地图/购物/日程等仍降级显示）。
 - **自动化**：m1/M4 单测 **78/78**、M4 Electron 回归 7 个脚本全 PASS；版本 **0.4.0**，产物 `MusePanel_0.4.0_arm64.dmg` / `.zip` 已本地构建；**按用户指示因网络原因暂缓大文件上传**（R2/GitHub Release 上传、landing 部署、M4 正式 App 覆盖更新未执行），代码提交/推送状态见 0.5。
 
+### 0.3.6 可选项开发（2026-12-18 续做；按用户要求不含大体积附件上传/生成测试与长测）
+- **旁聊管理（重命名/置顶/取消置顶/归档/恢复/删除）**：
+  - 协议：`session.rename` body `{session_id,title}`（真实调用成功）；`session.pin/unpin/archive/unarchive/delete` 的 body 需带 `method` 字段：`{method:'/api/session/pin', session_id}` / `{method:'/api/session/archive', session_id}` / `{method:'/api/session/delete', session_id}` 等；`sessions.list` 不返回已归档会话。
+  - 实现：`LightweightChatTransport.manageSession`、`ChatManager.sessionAction`（主聊天禁止改名/归档/删除；删除或归档当前旁聊时先自动切回主聊天；服务端不返回已归档会话时本地保留归档项以便本会话内恢复/删除）、IPC `chat.sessionAction`、聊天列会话菜单「⋯」操作区（重命名输入框回车保存/Esc 取消、置顶/取消置顶、归档、删除带确认、已归档区恢复/删除）。
+  - **真实写入验证（Bob）**：对测试旁聊连续执行 改名→置顶→取消置顶→归档→恢复→删除 全部成功（`SESSION ACTIONS REAL PASS`）；并清理了之前 P2 创建的「面板P2测试旁聊」及另两个测试旁聊。**残留**：更早探测时归档的一个测试旁聊因 `sessions.list` 不返回归档列表且未保存完整 id，无法按 id 清理（在会话列表不可见）。
+- **卡片链接列表与复杂 widget 降级**：`AttachmentInfo` 新增 `links?`（从 `items/results/sources/links/citations/entries/references/related_links` 提取 http/https 链接，去重、最多 8 条）与 `complex?`（`experience`/`widget_element` 或 `widget_type` 标识）；聊天列卡片渲染链接列表（打开经主进程校验）与「复杂交互卡片 · 应用内仅展示摘要，请在官方网页查看」+「打开官方网页」按钮；模拟演练新增「链接」触发用于 UI 回归。复杂专用交互协议仍未复刻。
+- **测试**：m1/M4 单测 **80/80**；M4 Electron 回归 `p1/p2/p3/p3-unconnected/chat/chat8/pages` 全 PASS（`p3.cjs` 新增链接列表与复杂卡片降级断言）。未做长测、未做大体积附件上传与生成测试。
+
 ## 0.4 当前残留限制 / 未完成（Panel 侧，非本轮阻断）
 - **审批入口**：聊天列内审批提示「等待审批 · 请在 muse.ai 官方网页处理」，并提供「打开官方网页处理」按钮打开独立官方窗口人工处理（不自动审批、不嵌入聊天列）；仍无应用内审批决策 UI。
 - **真实异常与稳定性**：已实测底层连接断开/重连 8.6s 历史一致、半条回复强退重启补齐、多设备真实接收与归属、冷唤醒 12.5–13.4s、23.4 分钟持续观察（见 0.3.5）；未做物理断网（改用关闭底层 WebSocket 模拟）与 2 小时长测（用户要求不再追加长测）；真实发送后续仍需逐条授权（本轮 P2 授权范围内完成测试短消息）。
 - **附件大文件**：>8MB 已改为 `/fs/write` 分块上传 + `file_ref`（见 0.3.3，仅模拟验证；真实写入待授权）；单个 25MB/总计 50MB；无进度条/断点续传。
 - **生成物预览/下载已实现**（见 0.3.2）：图片/Markdown/文件卡片预览与下载；剩余：复杂 presentation/widget 专用交互、>25MB 流式下载、缩略图路由未使用。
-- **旁聊/多会话**：已接入主聊天 + 旁聊列表、切换、新建与按会话收发（见 0.3.4）；新建旁聊/已读标记真实写入待授权验证；不展示/管理归档、置顶、重命名/删除旁聊（仅解析字段）。
+- **旁聊/多会话**：已接入主聊天 + 旁聊列表、切换、新建、按会话收发（0.3.4）以及重命名/置顶/归档/删除管理（0.3.6，真实写入验证通过）；`sessions.list` 不返回已归档会话，本地仅在当前运行内保留已归档项以便恢复/删除，重启后归档项不可见（站点行为）。
 - **首次身份绑定确认 UI**：已实现列顶确认条与持久化基线（见 0.3.4）。
 - **未读接入服务端**：已接入 `chat.unread_count`（真实只读验证）与 `chat.mark_seen`（mock 验证，真实写入未调用）；分组提醒优先服务端未读。
 - **设备/推送**：`node_id` 已按账号持久化；已评估站点 `node.register` 是设备管理节点而非推送通道，站点无 Web Push 订阅；Panel 不做自动节点注册，推送未实现（见 0.3.5）。
@@ -105,9 +113,9 @@ Muse Panel 现在**只有轻量聊天模式**：每列由主进程直连 Muse �
 **A. Muse Panel（当前仓库，按优先级）**
 1. ~~生成物真实预览/下载~~（2026-12-17 完成，见 0.3.2：`GET /fs/raw/` 真实预览与下载，图片/Markdown/文件卡片）。
 2. ~~附件大文件~~（2026-12-17 实现：>8MB 走 `file_ref` + `/fs/write` 分块上传，上限单个 25MB/总计 50MB；仅 mock 验证，真实 `/fs/write` 待授权实测，见 0.3.3）。
-3. 复杂 presentation/widget 交互（部分完成，见 0.3.4）：通用 `options/choices/buttons/actions/...`、真实 `kind:option` 嵌套 `data.options`、`subtitle`/兜底标题与外部 `link`（citation/connector）已支持并按选项文字发送普通消息；专用交互协议（experience/widget_element、地图、购物、日程等）仍未完整复刻。
+3. 复杂 presentation/widget 交互（部分完成，见 0.3.4/0.3.6）：通用选项、`subtitle`/兜底标题、外部 `link`、卡片内链接列表（`links[]`）与复杂卡片降级提示（`complex` + 打开官方网页）已支持；专用交互协议（experience/widget_element、地图、购物、日程等）仍未完整复刻。
 4. ~~审批入口~~（2026-12-17 完成：列顶审批条「打开官方网页处理」→ 账号独立官方窗口人工处理，不自动审批；见 0.3.4）。
-5. ~~旁聊/多会话~~（2026-12-17 完成主聊天+旁聊列表/切换/新建/按会话收发；真实只读切换验证通过，新建与已读写入 mock 验证；见 0.3.4）。
+5. ~~旁聊/多会话~~（2026-12-17 完成主聊天+旁聊列表/切换/新建/按会话收发；2026-12-18 补齐重命名/置顶/归档/删除管理并真实验证；见 0.3.4/0.3.6）。
 6. ~~首次身份绑定确认 UI~~（2026-12-17 完成：确认条 + `lightweight-identities.json` 基线 + 身份变化隔离；见 0.3.4）。
 7. ~~服务端未读~~（2026-12-17 完成：`chat.unread_count` 真实只读验证、`chat.mark_seen` mock 验证并接入可见已读与提醒；见 0.3.4）。
 8. 设备/推送（已评估，见 0.3.5）：`node_id` 已持久化用于归属核对；站点 `node.register` 是设备管理节点，无 Web Push 订阅；Panel 不自动注册设备，推送未实现（保持不做）。

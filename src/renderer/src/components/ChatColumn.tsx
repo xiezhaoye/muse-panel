@@ -446,12 +446,14 @@ function AttachmentGenericCard({
   a,
   onOptionPick,
   onToast,
+  onOfficial,
   sendLocked
 }: {
   accountId: string
   a: AttachmentInfo
   onOptionPick?: (label: string) => void
   onToast?: (text: string) => void
+  onOfficial?: () => void
   sendLocked?: boolean
 }): React.JSX.Element {
   const { busy, download } = useResourceDownload(accountId, onToast)
@@ -489,6 +491,40 @@ function AttachmentGenericCard({
           打开链接
         </button>
       ) : null}
+      {a.complex ? (
+        <div className="chat-attach-complex">
+          <span>复杂交互卡片 · 应用内仅展示摘要，请在官方网页查看</span>
+          {onOfficial ? (
+            <button
+              className="chat-attach-btn"
+              onClick={(e) => {
+                e.stopPropagation()
+                onOfficial()
+              }}
+            >
+              打开官方网页
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+      {a.links?.length ? (
+        <div className="chat-attach-links">
+          {a.links.map((l, i) => (
+            <button
+              key={`${l.url}-${i}`}
+              className="chat-attach-link"
+              title={l.url}
+              onClick={(e) => {
+                e.stopPropagation()
+                void window.panel.openExternal(l.url).catch(() => onToast?.('链接无法打开'))
+              }}
+            >
+              <span>{l.label}</span>
+              {l.host && <small>{l.host}</small>}
+            </button>
+          ))}
+        </div>
+      ) : null}
       {a.options?.length ? (
         <div className="chat-options">
           {a.options.map((opt, j) => (
@@ -519,6 +555,7 @@ function AttachmentCards({
   onOptionPick,
   onPreviewImage,
   onToast,
+  onOfficial,
   sendLocked
 }: {
   accountId: string
@@ -527,6 +564,7 @@ function AttachmentCards({
   onOptionPick?: (label: string) => void
   onPreviewImage?: (img: PreviewImage) => void
   onToast?: (text: string) => void
+  onOfficial?: () => void
   sendLocked?: boolean
 }): React.JSX.Element | null {
   if (items?.length) {
@@ -549,6 +587,7 @@ function AttachmentCards({
               a={a}
               onOptionPick={onOptionPick}
               onToast={onToast}
+              onOfficial={onOfficial}
               sendLocked={sendLocked}
             />
           )
@@ -574,6 +613,8 @@ export function ChatColumn({ account, visible, onSeen }: Props): React.JSX.Eleme
   const [confirmingIdentity, setConfirmingIdentity] = useState(false)
   const [sessionMenuOpen, setSessionMenuOpen] = useState(false)
   const [sessionBusy, setSessionBusy] = useState(false)
+  const [sessionActionFor, setSessionActionFor] = useState<string | null>(null)
+  const [sessionRenaming, setSessionRenaming] = useState<{ sessionId: string; title: string } | null>(null)
   const [connectSlow, setConnectSlow] = useState(false)
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; text: string } | null>(null)
   const [previewImage, setPreviewImage] = useState<PreviewImage | null>(null)
@@ -721,6 +762,8 @@ export function ChatColumn({ account, visible, onSeen }: Props): React.JSX.Eleme
       const t = e.target as Element | null
       if (e.type === 'pointerdown' && t?.closest?.('.chat-session-menu, .chat-session-btn')) return
       setSessionMenuOpen(false)
+      setSessionActionFor(null)
+      setSessionRenaming(null)
     }
     window.addEventListener('pointerdown', close)
     window.addEventListener('keydown', close)
@@ -911,6 +954,46 @@ export function ChatColumn({ account, visible, onSeen }: Props): React.JSX.Eleme
         prevOlder.current = 0
         setUnread(0)
         requestAnimationFrame(() => scrollToBottom())
+      }
+    } catch (e) {
+      setActionError(String(e))
+    } finally {
+      setSessionBusy(false)
+    }
+  }
+
+  const sessionAction = async (
+    action: 'rename' | 'pin' | 'unpin' | 'archive' | 'unarchive' | 'delete',
+    sessionId: string,
+    title?: string
+  ): Promise<void> => {
+    if (sessionBusy) return
+    if (action === 'delete') {
+      const ok = await window.panel.confirm('删除这个旁聊会话？删除后不可恢复。')
+      if (!ok) return
+    }
+    setSessionBusy(true)
+    setActionError(null)
+    const beforeConv = snap?.conversationId ?? 'main'
+    try {
+      const r = await window.panel.chat.sessionAction(account.id, action, sessionId, title)
+      setSnap(r.snapshot)
+      if (!r.ok) {
+        const msg = r.error ?? '会话操作失败'
+        setActionError(msg)
+        showToast(msg)
+      } else {
+        if (action === 'rename') setSessionRenaming(null)
+        if (action === 'delete' || action === 'archive') setSessionActionFor(null)
+        if ((r.snapshot.conversationId ?? 'main') !== beforeConv) {
+          // 删除/归档当前旁聊时管理器会切回主聊天
+          lastMarkedSeenKey.current = ''
+          prevCount.current = 0
+          prevOlder.current = 0
+          setUnread(0)
+          setSessionMenuOpen(false)
+          requestAnimationFrame(() => scrollToBottom())
+        }
       }
     } catch (e) {
       setActionError(String(e))
@@ -1117,10 +1200,11 @@ export function ChatColumn({ account, visible, onSeen }: Props): React.JSX.Eleme
     conversationId === 'main' ? x.isPrimary : x.sessionId === conversationId
   )
   const sessionLabel = conversationId === 'main' ? '主聊天' : currentSessionInfo?.title || '旁聊'
-  const listedSessions =
+  const activeSessions =
     snap?.sessions && snap.sessions.length
-      ? snap.sessions.filter((x) => !x.archived || (conversationId === 'main' ? x.isPrimary : x.sessionId === conversationId))
+      ? snap.sessions.filter((x) => !x.archived)
       : [{ sessionId: '', title: '主聊天', isPrimary: true, isThread: false, unreadCount: 0 }]
+  const archivedSessions = snap?.sessions?.filter((x) => x.archived) ?? []
 
   return (
     <div className={`chat-col ${hasApproval ? 'has-approval' : ''}`} data-account={account.id}>
@@ -1217,21 +1301,132 @@ export function ChatColumn({ account, visible, onSeen }: Props): React.JSX.Eleme
               </button>
               {sessionMenuOpen && (
                 <div className="chat-session-menu" role="menu">
-                  {listedSessions.map((s) => {
+                  {activeSessions.map((s) => {
                     const value = s.isPrimary ? 'main' : s.sessionId
                     const active = value === conversationId
+                    const renaming = sessionRenaming?.sessionId === s.sessionId
+                    const showActions = sessionActionFor === s.sessionId
                     return (
-                      <button
-                        key={s.sessionId || 'main'}
-                        className={`chat-session-item ${active ? 'active' : ''}`}
-                        disabled={sessionBusy}
-                        onClick={() => void switchSession(value)}
-                      >
-                        <span className="chat-session-item-title">{s.isPrimary ? '主聊天' : s.title || '旁聊'}</span>
-                        {s.unreadCount > 0 && <span className="chat-session-unread">{s.unreadCount}</span>}
-                      </button>
+                      <div key={s.sessionId || 'main'} className={`chat-session-row ${active ? 'active' : ''}`}>
+                        {renaming ? (
+                          <div className="chat-session-rename">
+                            <input
+                              className="chat-session-input"
+                              value={sessionRenaming.title}
+                              autoFocus
+                              maxLength={120}
+                              onChange={(e) => setSessionRenaming({ sessionId: s.sessionId, title: e.target.value })}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault()
+                                  void sessionAction('rename', s.sessionId, sessionRenaming.title)
+                                } else if (e.key === 'Escape') {
+                                  e.preventDefault()
+                                  setSessionRenaming(null)
+                                }
+                              }}
+                            />
+                            <button
+                              className="chat-session-mini"
+                              disabled={sessionBusy || !sessionRenaming.title.trim()}
+                              onClick={() => void sessionAction('rename', s.sessionId, sessionRenaming.title)}
+                            >
+                              保存
+                            </button>
+                            <button className="chat-session-mini" onClick={() => setSessionRenaming(null)}>
+                              取消
+                            </button>
+                          </div>
+                        ) : (
+                          <>
+                            <button
+                              className={`chat-session-item ${active ? 'active' : ''}`}
+                              disabled={sessionBusy}
+                              title={s.title}
+                              onClick={() => void switchSession(value)}
+                            >
+                              {s.pinned && (
+                                <span className="chat-session-pin" title="已置顶">
+                                  顶
+                                </span>
+                              )}
+                              <span className="chat-session-item-title">{s.isPrimary ? '主聊天' : s.title || '旁聊'}</span>
+                              {s.unreadCount > 0 && <span className="chat-session-unread">{s.unreadCount}</span>}
+                            </button>
+                            {!s.isPrimary && (
+                              <button
+                                className="chat-session-more"
+                                title="会话操作"
+                                aria-label={`管理 ${s.title || '旁聊'}`}
+                                disabled={sessionBusy}
+                                onClick={() => setSessionActionFor(showActions ? null : s.sessionId)}
+                              >
+                                ⋯
+                              </button>
+                            )}
+                          </>
+                        )}
+                        {showActions && !renaming && (
+                          <div className="chat-session-actions">
+                            <button
+                              className="chat-session-mini"
+                              disabled={sessionBusy}
+                              onClick={() => setSessionRenaming({ sessionId: s.sessionId, title: s.title || '' })}
+                            >
+                              重命名
+                            </button>
+                            <button
+                              className="chat-session-mini"
+                              disabled={sessionBusy}
+                              onClick={() => void sessionAction(s.pinned ? 'unpin' : 'pin', s.sessionId)}
+                            >
+                              {s.pinned ? '取消置顶' : '置顶'}
+                            </button>
+                            <button
+                              className="chat-session-mini"
+                              disabled={sessionBusy}
+                              onClick={() => void sessionAction('archive', s.sessionId)}
+                            >
+                              归档
+                            </button>
+                            <button
+                              className="chat-session-mini danger"
+                              disabled={sessionBusy}
+                              onClick={() => void sessionAction('delete', s.sessionId)}
+                            >
+                              删除
+                            </button>
+                          </div>
+                        )}
+                      </div>
                     )
                   })}
+                  {archivedSessions.length > 0 && (
+                    <div className="chat-session-archived">
+                      <div className="chat-session-section">已归档</div>
+                      {archivedSessions.map((s) => (
+                        <div key={s.sessionId} className="chat-session-row archived">
+                          <span className="chat-session-item-title" title={s.title}>
+                            {s.title || '旁聊'}
+                          </span>
+                          <button
+                            className="chat-session-mini"
+                            disabled={sessionBusy}
+                            onClick={() => void sessionAction('unarchive', s.sessionId)}
+                          >
+                            恢复
+                          </button>
+                          <button
+                            className="chat-session-mini danger"
+                            disabled={sessionBusy}
+                            onClick={() => void sessionAction('delete', s.sessionId)}
+                          >
+                            删除
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                   <button className="chat-session-new" disabled={sessionBusy} onClick={() => void createSession()}>
                     ＋ 新建旁聊
                   </button>
@@ -1269,6 +1464,9 @@ export function ChatColumn({ account, visible, onSeen }: Props): React.JSX.Eleme
                     onOptionPick={(label) => void sendOption(label)}
                     onPreviewImage={setPreviewImage}
                     onToast={showToast}
+                    onOfficial={() => {
+                      void window.panel.openOfficial(account.id).catch((e: unknown) => setActionError(String(e)))
+                    }}
                     sendLocked={sending}
                   />
                 </div>
@@ -1309,6 +1507,9 @@ export function ChatColumn({ account, visible, onSeen }: Props): React.JSX.Eleme
                     onOptionPick={(label) => void sendOption(label)}
                     onPreviewImage={setPreviewImage}
                     onToast={showToast}
+                    onOfficial={() => {
+                      void window.panel.openOfficial(account.id).catch((e: unknown) => setActionError(String(e)))
+                    }}
                     sendLocked={sending}
                   />
                       {m.role === 'user' && sentFlash === m.messageId && (
@@ -1333,6 +1534,9 @@ export function ChatColumn({ account, visible, onSeen }: Props): React.JSX.Eleme
                       onOptionPick={(label) => void sendOption(label)}
                       onPreviewImage={setPreviewImage}
                       onToast={showToast}
+                      onOfficial={() => {
+                        void window.panel.openOfficial(account.id).catch((e: unknown) => setActionError(String(e)))
+                      }}
                       sendLocked={sending}
                     />
                     <div className={`chat-send-state ${s.phase}`}>

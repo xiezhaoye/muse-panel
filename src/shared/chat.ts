@@ -46,6 +46,7 @@ export type Binding = Target & { epoch: number; /** 服务端核对到的稳定�
 export type Connection = 'connecting' | 'online' | 'offline' | 'login-required' | 'unknown'
 
 export type AttachmentOption = { label: string; description?: string }
+export type AttachmentLink = { label: string; url: string; host?: string }
 
 export type AttachmentInfo = {
   kind: 'image' | 'file' | 'card' | 'markdown' | 'unknown'
@@ -66,6 +67,10 @@ export type AttachmentInfo = {
   subtitle?: string
   /** 外部链接（仅 http/https；由主进程校验后打开，不在渲染层直接加载） */
   link?: string
+  /** 卡片内的多个外部链接（搜索结果/引用/资源列表等） */
+  links?: AttachmentLink[]
+  /** 复杂原生交互卡片（如 experience / widget_element）：应用内仅展示降级信息 */
+  complex?: boolean
 }
 
 export type Message = {

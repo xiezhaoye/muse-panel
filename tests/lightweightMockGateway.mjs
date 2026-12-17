@@ -62,6 +62,7 @@ export class MockGatewayHub {
     this.sessionListRequests = []
     this.sessionStartRequests = []
     this.sessionRenameRequests = []
+    this.sessionActionRequests = []
     this.subscribeRequests = []
     this.sideSeq = 0
     this.streamRequests = []
@@ -371,7 +372,8 @@ export class MockGatewayClient {
       const list = this.hub.ensureSessions(this.accountId)
       const primary = list.find((x) => x.is_primary)
       if (primary) primary.unread_count = this.hub.unreadCounts.get(this.accountId) ?? primary.unread_count ?? 0
-      return httpJson({ ok: true, result: { sessions: list.map((x) => ({ ...x })) } })
+      // 与真实服务一致：sessions.list 不返回已归档会话
+      return httpJson({ ok: true, result: { sessions: list.filter((x) => !x.archived).map((x) => ({ ...x })) } })
     }
     if (path === '/session/start') {
       this.hub.sessionStartRequests.push({ accountId: this.accountId, body: init.body })
@@ -391,9 +393,31 @@ export class MockGatewayClient {
     }
     if (path === '/session/rename') {
       this.hub.sessionRenameRequests.push({ accountId: this.accountId, body: init.body })
+      this.hub.sessionActionRequests.push({ accountId: this.accountId, path, body: init.body })
       const list = this.hub.ensureSessions(this.accountId)
       const hit = list.find((x) => x.session_id === init.body?.session_id)
       if (hit && typeof init.body?.title === 'string') hit.title = init.body.title
+      return httpJson({ ok: true, result: {} })
+    }
+    if (
+      path === '/session/pin' ||
+      path === '/session/unpin' ||
+      path === '/session/archive' ||
+      path === '/session/unarchive' ||
+      path === '/session/delete'
+    ) {
+      this.hub.sessionActionRequests.push({ accountId: this.accountId, path, body: init.body })
+      const list = this.hub.ensureSessions(this.accountId)
+      const sid = init.body?.session_id
+      const idx = list.findIndex((x) => x.session_id === sid)
+      if (path === '/session/delete') {
+        if (idx >= 0) list.splice(idx, 1)
+      } else if (idx >= 0) {
+        if (path === '/session/pin') list[idx].pinned = true
+        if (path === '/session/unpin') list[idx].pinned = false
+        if (path === '/session/archive') list[idx].archived = true
+        if (path === '/session/unarchive') list[idx].archived = false
+      }
       return httpJson({ ok: true, result: {} })
     }
     if (path === '/chat/stream') {

@@ -92,7 +92,17 @@ app.whenReady().then(async () => {
   assert.ok(await waitFor(async () => (await run(`Array.from(document.querySelectorAll('${col} .chat-msg.user')).some(e => e.innerText.includes('方案甲'))`)), 4000), '点击选项应作为用户消息发送')
   await wait(1300)
 
-  // 3) 审批条：显示等待审批与独立官方网页入口按钮（不自动审批）
+  // 3) 卡片链接与复杂交互降级提示（不点击打开外链/官方窗口）
+  await send('链接')
+  assert.ok(await waitFor(async () => await run(`!!document.querySelector('${col} .chat-attach-link')`), 5000), '卡片链接列表未渲染')
+  const linkText = await run(`document.querySelector('${col} .chat-attach-link').innerText`)
+  assert.ok(linkText.includes('示例链接') && linkText.includes('example.com'), '应显示链接标题与域名')
+  const complexText = await run(`document.querySelector('${col} .chat-attach-complex')?.innerText || ''`)
+  assert.ok(complexText.includes('复杂交互卡片'), '复杂卡片应显示降级说明')
+  assert.ok(complexText.includes('打开官方网页'), '复杂卡片应提供官方网页入口')
+  await wait(1300)
+
+  // 4) 审批条：显示等待审批与独立官方网页入口按钮（不自动审批）
   await send('审批')
   assert.ok(await waitFor(async () => await run(`!!document.querySelector('${col} .chat-approval-bar')`), 5000), '审批条未显示')
   const approvalText = await run(`document.querySelector('${col} .chat-approval-bar').innerText`)

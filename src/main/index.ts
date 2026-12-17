@@ -460,6 +460,14 @@ function registerIpc(): void {
   ipcMain.handle('chat:createSession', (e, id, title) =>
     chatApi(e).createSession(knownAccount(id), typeof title === 'string' ? title : undefined)
   )
+  ipcMain.handle('chat:sessionAction', (e, id, action, sessionId, title) =>
+    chatApi(e).sessionAction(
+      knownAccount(id),
+      String(action ?? ''),
+      String(sessionId ?? ''),
+      typeof title === 'string' ? title : undefined
+    )
+  )
 
   // 生成物预览/下载：只接受不透明 resourceId，由主进程经当前轻量连接只读取回文件。
   const resourceErrorText = (err: unknown): string => {

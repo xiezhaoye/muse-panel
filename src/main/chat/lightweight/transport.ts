@@ -1722,6 +1722,51 @@ export class LightweightChatTransport implements ChatTransport {
     return sid
   }
 
+  /** 管理旁聊会话：rename / pin / unpin / archive / unarchive / delete（站点 session.* 路由） */
+  async manageSession(
+    binding: Binding,
+    action: 'rename' | 'pin' | 'unpin' | 'archive' | 'unarchive' | 'delete',
+    sessionId: string,
+    title?: string
+  ): Promise<{ ok: boolean }> {
+    const st = this.channel(binding)
+    const client = st.client
+    if (!client || !st.connected) throw new Error('NOT_CONNECTED')
+    const sid = String(sessionId ?? '').trim()
+    if (!sid || sid.length > 160) throw new Error('SESSION_INVALID')
+    let path = ''
+    let body: Record<string, unknown> = {}
+    if (action === 'rename') {
+      const cleanTitle = String(title ?? '').trim().slice(0, 120)
+      if (!cleanTitle) throw new Error('SESSION_TITLE_EMPTY')
+      path = '/session/rename'
+      body = { session_id: sid, title: cleanTitle }
+    } else if (action === 'pin') {
+      path = '/session/pin'
+      body = { method: '/api/session/pin', session_id: sid }
+    } else if (action === 'unpin') {
+      path = '/session/unpin'
+      body = { method: '/api/session/unpin', session_id: sid }
+    } else if (action === 'archive') {
+      path = '/session/archive'
+      body = { method: '/api/session/archive', session_id: sid }
+    } else if (action === 'unarchive') {
+      path = '/session/unarchive'
+      body = { method: '/api/session/unarchive', session_id: sid }
+    } else if (action === 'delete') {
+      // 站点客户端调用 session.delete 时 body 带 method:"/api/session/delete"
+      path = '/session/delete'
+      body = { method: '/api/session/delete', session_id: sid }
+    } else {
+      throw new Error('SESSION_ACTION_INVALID')
+    }
+    const res = await client.http({ verb: 'POST', path, body, timeoutMs: 15_000 })
+    if (res.status < 200 || res.status >= 300) throw new Error(`SESSION_ACTION_HTTP_${res.status}`)
+    const parsed = parseJson(res.text)
+    if (parsed && parsed.ok === false) throw new Error('SESSION_ACTION_FAILED')
+    return { ok: true }
+  }
+
   /** 服务端未读数（只读）：GET /chat/unread-count */
   async unreadCount(binding: Binding): Promise<{ threadId?: string; unreadCount: number; seenAtMs?: number }> {
     const st = this.channel(binding)

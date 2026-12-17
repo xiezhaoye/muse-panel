@@ -2,7 +2,7 @@
 // - 从 delta.presentation / resources / presentations / 文件卡片中提取公开元数据与内部资源引用；
 // - 不把远端路径/URL 直接暴露给渲染层（只给不透明 resourceId + host）；
 // - 生成物文件通过网关 /fs/raw/<workspace 相对路径> 取回（真实站点已实测）。
-import type { AttachmentInfo } from '../../../shared/chat.ts'
+import type { AttachmentInfo, AttachmentLink } from '../../../shared/chat.ts'
 
 export const RESOURCE_LIMITS = {
   /** 图片预览/下载上限 */
@@ -531,6 +531,10 @@ function normalizeAttachmentExt(raw: unknown, fallbackType?: string): ExtractedA
     basenameOf(rel) ??
     (kind === 'image' ? '图片' : kind === 'markdown' ? 'Markdown' : kind === 'file' ? '文件' : options?.length ? '请选择' : shortFallback || '互动卡片')
   const subtitle = (str(base.subtitle) ?? str(nestedData?.subtitle))?.replace(/\s+/g, ' ').trim().slice(0, 240)
+  const widgetType = str(base.widget_type) ?? str(nestedData?.widget_type) ?? str(nestedData2?.widget_type)
+  const complex =
+    /experience|widget_element/.test((rawType ?? '').toLowerCase()) ||
+    /experience|widget_element/.test((widgetType ?? '').toLowerCase())
   let link: string | undefined
   if (kind === 'card') {
     for (const cand of [...urlCandidates, ...pathCandidates]) {
@@ -541,6 +545,47 @@ function normalizeAttachmentExt(raw: unknown, fallbackType?: string): ExtractedA
           break
         }
       } catch {}
+    }
+  }
+  const links: AttachmentLink[] = []
+  if (kind === 'card') {
+    const seenLinks = new Set<string>()
+    const linkKeys = ['items', 'results', 'sources', 'links', 'citations', 'entries', 'references', 'related_links']
+    for (const holder of [top, nestedData, nestedData2]) {
+      if (!holder) continue
+      for (const key of linkKeys) {
+        const arr = holder[key]
+        if (!Array.isArray(arr)) continue
+        for (const rawItem of arr) {
+          if (links.length >= 8) break
+          const item = obj(rawItem)
+          if (!item) continue
+          const rawUrl = str(item.url) ?? str(item.uri) ?? str(item.href) ?? str(item.link)
+          if (!rawUrl) continue
+          let cleanUrl: string
+          let host: string | undefined
+          try {
+            const u = new URL(rawUrl)
+            if (u.protocol !== 'https:' && u.protocol !== 'http:') continue
+            cleanUrl = u.toString().slice(0, 2000)
+            host = u.host
+          } catch {
+            continue
+          }
+          if (seenLinks.has(cleanUrl)) continue
+          seenLinks.add(cleanUrl)
+          const label = (
+            str(item.title) ??
+            str(item.label) ??
+            str(item.name) ??
+            str(item.caption) ??
+            str(item.site_name) ??
+            host ??
+            cleanUrl
+          ).slice(0, 160)
+          links.push({ label, url: cleanUrl, ...(host ? { host } : {}) })
+        }
+      }
     }
   }
 
@@ -606,6 +651,8 @@ function normalizeAttachmentExt(raw: unknown, fallbackType?: string): ExtractedA
     ...(options?.length ? { options } : {}),
     ...(subtitle && subtitle !== title ? { subtitle } : {}),
     ...(link ? { link } : {}),
+    ...(links.length ? { links } : {}),
+    ...(complex ? { complex: true } : {}),
     ...(ref ? { resourceId: ref.id } : {}),
     ...(missing ? { missing: true } : {})
   }

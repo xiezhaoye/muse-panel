@@ -186,3 +186,46 @@ test('真实卡片类型：citation/connector/未知 widget 提取链接、副�
   assert.equal(unknownWidget[0].title, '地图组件：查看附近结果')
   assert.equal(unknownWidget[0].link, undefined)
 })
+
+
+test('卡片链接列表与复杂 widget 降级标记', () => {
+  const cards = attachmentsFrom([
+    {
+      resources: [
+        {
+          kind: 'search_results',
+          title: '搜索结果',
+          results: [
+            { title: '结果一', url: 'https://example.com/1' },
+            { label: '结果二', uri: 'https://example.com/2' },
+            { title: '重复', url: 'https://example.com/1' },
+            { title: '不安全', url: 'javascript:alert(1)' },
+            { title: '无效', url: 'not a url' },
+            { title: '结果三', href: 'http://example.org/3' }
+          ]
+        }
+      ]
+    }
+  ])
+  assert.equal(cards.length, 1)
+  assert.equal(cards[0].kind, 'card')
+  assert.equal(cards[0].links?.length, 3)
+  assert.deepEqual(cards[0].links?.[0], { label: '结果一', url: 'https://example.com/1', host: 'example.com' })
+  assert.equal(cards[0].links?.[1].label, '结果二')
+  assert.equal(cards[0].links?.[2].label, '结果三')
+
+  const complex = attachmentsFrom([
+    {
+      widgets: [
+        {
+          kind: 'widget_element',
+          data: { widget_type: 'experience', title: '交互组件' },
+          fallback_text: '复杂交互内容'
+        }
+      ]
+    }
+  ])
+  assert.equal(complex.length, 1)
+  assert.equal(complex[0].complex, true)
+  assert.equal(complex[0].title, '交互组件')
+})

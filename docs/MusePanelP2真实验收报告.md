@@ -44,6 +44,11 @@
 - 脚本：`/private/tmp/p2-soak.cjs`（4 账号：Bob/Frank/David/Carol，只读订阅 + 心跳，每 30s 采样进程树 RSS/footprint/CPU 与内部缓存计数）。
 - 结果见本报告末尾「持续观察结果」。
 
+### 2.6 旁聊管理真实写入（2026-12-18 可选项开发）
+- 对 Bob 的测试旁聊连续执行：重命名 → 置顶 → 取消置顶 → 归档 → 恢复 → 删除，全部真实成功并反映在会话列表中（`SESSION ACTIONS REAL PASS`）；删除后列表不再包含该会话。
+- 协议要点：`session.pin/unpin/archive/unarchive/delete` 请求体必须带 `method` 字段（如 `{method:'/api/session/pin', session_id}`），否则 400；`session.rename` 用 `{session_id,title}`；`sessions.list` 不返回已归档会话。
+- 测试残留：已清理「面板P2测试旁聊」及后续两个测试旁聊（其中一个早期探测归档的旁聊因未保存完整 session_id 且列表不返回归档项，无法按 id 删除，在会话列表不可见）。
+
 ## 3. 其他 P2 项结论
 
 - **设备注册/推送**：已分析站点公开 JS 方法表。`node.register`（`/api/nodes/register` 等）用于把 Web/桌面客户端登记为「设备节点」（`commands_v2.ping` 等设备管理能力），不是聊天/推送通道；站点客户端也没有 Web Push / Service Worker 推送订阅（通知来自页面内/系统通知权限）。Panel 保持 `node_id` 按账号持久化用于归属核对，**不自动注册节点以避免污染账号设备列表**，推送未实现（已评估：无可用外部推送订阅接口）。
@@ -55,7 +60,7 @@
 - m1 与 M4：`tsc --noEmit` 通过；`node --test tests/*.test.mjs` **78/78** 通过；M4 `electron-vite build` 通过。
 - M4 Electron 回归：`tests/p1.cjs`、`tests/p2.cjs`、`tests/p3.cjs`、`tests/p3-unconnected.cjs`、`tests/chat.cjs`、`tests/chat8.cjs`、`tests/pages.cjs` 全部 PASS。
 - 真实只读验证：`RESOURCE REAL PASS`（生成物 `/fs/raw` 1910 字节）、`SESSIONS/UNREAD REAL PASS`（未读/会话列表/旁聊只读切换，零写入）。
-- 版本：`0.4.0`；产物已本地构建：`MusePanel_0.4.0_arm64.dmg`、`MusePanel_0.4.0_arm64.zip`（M1 `dist/`）。
+- 版本：`0.4.0`；产物已本地构建：`MusePanel_0.4.0_arm64.dmg`、`MusePanel_0.4.0_arm64.zip`（M1 `dist/`；可选项开发后需重新 `npm run dist` 再发布）。
 - **发布说明**：按用户指示，因网络原因**暂缓大文件上传**（R2/GitHub Release 的 dmg/zip 上传、landing 部署与 M4 正式 App 覆盖更新未执行）；代码提交已推送到 GitHub `origin/main`（`e2db104`），tag/Release 待大文件上传恢复后执行。已做本地打包 app 启动冒烟测试（0.4.0 进程正常启动）。
 
 ## 5. 持续观察结果（实际 23.4 分钟，用户要求以当前时间为准停止）

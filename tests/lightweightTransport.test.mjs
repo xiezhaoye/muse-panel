@@ -1302,3 +1302,69 @@ test('多会话与已确认身份基线：切到旁聊不触发身份不一致',
   manager.dispose()
   transport.dispose()
 })
+
+test('旁聊管理：重命名/置顶/归档/删除；当前旁聊删除切回主聊天；主聊天受保护', async () => {
+  const { hub, transport, manager } = setup()
+  hub.addSideSession('bob', { sessionId: 'side-1', title: '旁聊一号' })
+  await wait(2)
+  hub.addSideSession('bob', { sessionId: 'side-2', title: '旁聊二号', unreadCount: 1 })
+  hub.setSessionHistory('bob', 'side-1', [historyEvent('message.user', 's1-u1', '旁聊一消息', 1)])
+  hub.setSessionHistory('bob', 'side-2', [historyEvent('message.user', 's2-u1', '旁聊二消息', 1)])
+  await manager.setVisible('bob', true)
+  await waitFor(() => manager.snapshot('bob').available)
+  await manager.listSessions('bob')
+
+  // 重命名
+  const renamed = await manager.sessionAction('bob', 'rename', 'side-1', '新旁聊名')
+  assert.equal(renamed.ok, true)
+  assert.equal(renamed.snapshot.sessions.find((x) => x.sessionId === 'side-1')?.title, '新旁聊名')
+  assert.deepEqual(hub.sessionActionRequests.at(-1), {
+    accountId: 'bob',
+    path: '/session/rename',
+    body: { session_id: 'side-1', title: '新旁聊名' }
+  })
+  assert.equal((await manager.sessionAction('bob', 'rename', 'side-1', '   ')).ok, false)
+
+  // 置顶排序（主聊天 → 置顶 → 其他）
+  const pinned = await manager.sessionAction('bob', 'pin', 'side-1')
+  assert.equal(pinned.ok, true)
+  assert.equal(pinned.snapshot.sessions.find((x) => x.sessionId === 'side-1')?.pinned, true)
+  assert.equal(pinned.snapshot.sessions[0].isPrimary, true)
+  assert.equal(pinned.snapshot.sessions[1].sessionId, 'side-1', '置顶会话应排在主聊天之后')
+  assert.deepEqual(hub.sessionActionRequests.at(-1).body, { method: '/api/session/pin', session_id: 'side-1' })
+  const unpinned = await manager.sessionAction('bob', 'unpin', 'side-1')
+  assert.equal(unpinned.snapshot.sessions.find((x) => x.sessionId === 'side-1')?.pinned, undefined)
+
+  // 归档 / 取消归档
+  const archived = await manager.sessionAction('bob', 'archive', 'side-2')
+  assert.equal(archived.ok, true)
+  assert.equal(archived.snapshot.sessions.find((x) => x.sessionId === 'side-2')?.archived, true)
+  const unarchived = await manager.sessionAction('bob', 'unarchive', 'side-2')
+  assert.equal(unarchived.snapshot.sessions.find((x) => x.sessionId === 'side-2')?.archived, undefined)
+
+  // 主聊天保护
+  const delMain = await manager.sessionAction('bob', 'delete', 'sess-main')
+  assert.equal(delMain.ok, false)
+  assert.match(delMain.error || '', /主聊天/)
+  assert.equal((await manager.sessionAction('bob', 'archive', 'sess-main')).ok, false)
+  assert.equal((await manager.sessionAction('bob', 'rename', 'sess-main', 'x')).ok, false)
+  assert.equal((await manager.sessionAction('bob', 'unknown' , 'side-1')).ok, false)
+
+  // 删除当前旁聊：先切回主聊天再删除
+  const sw = await manager.switchSession('bob', 'side-1')
+  assert.equal(sw.ok, true)
+  await waitFor(() => manager.snapshot('bob').messages.some((m) => m.messageId === 's1-u1'))
+  const delCurrent = await manager.sessionAction('bob', 'delete', 'side-1')
+  assert.equal(delCurrent.ok, true)
+  assert.equal(delCurrent.snapshot.conversationId, 'main')
+  assert.ok(!delCurrent.snapshot.sessions.some((x) => x.sessionId === 'side-1'))
+  assert.equal(hub.sessionActionRequests.at(-1).path, '/session/delete')
+  assert.deepEqual(hub.sessionActionRequests.at(-1).body, { method: '/api/session/delete', session_id: 'side-1' })
+
+  // 删除非当前旁聊
+  const del2 = await manager.sessionAction('bob', 'delete', 'side-2')
+  assert.equal(del2.ok, true)
+  assert.ok(!del2.snapshot.sessions.some((x) => x.sessionId === 'side-2'))
+  manager.dispose()
+  transport.dispose()
+})

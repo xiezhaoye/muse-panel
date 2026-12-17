@@ -677,6 +677,63 @@ export class ChatManager {
     }
   }
 
+  /** 管理旁聊：重命名 / 置顶 / 取消置顶 / 归档 / 取消归档 / 删除 */
+  sessionAction(
+    accountId: string,
+    action: string,
+    sessionId: string,
+    title?: string
+  ): Promise<{ ok: boolean; error?: string; snapshot: ChatSnapshot }> {
+    const entry = this.ensureEntry(accountId)
+    if (!entry) return Promise.resolve({ ok: false, error: '尚无可用轻量通信通道', snapshot: this.snapshot(accountId) })
+    return this.enqueue(entry, async () => {
+      const fail = (error: string) => ({ ok: false, error, snapshot: this.build(accountId, entry) })
+      if (!entry.session || !entry.stop) await this.resume(entry)
+      const s = entry.session
+      if (!s) return fail(entry.error ?? '通道尚未就绪')
+      if (!entry.transport.manageSession) return fail('当前通道不支持管理旁聊')
+      const act = String(action ?? '')
+      const allowed = ['rename', 'pin', 'unpin', 'archive', 'unarchive', 'delete'] as const
+      if (!(allowed as readonly string[]).includes(act)) return fail('不支持的会话操作')
+      const sid = String(sessionId ?? '').trim()
+      if (!sid) return fail('会话标识无效')
+      if (act === 'rename' && !String(title ?? '').trim()) return fail('名称不能为空')
+      const beforeInfo = entry.sessions?.find((x) => x.sessionId === sid)
+      const info = beforeInfo
+      if (info?.isPrimary && (act === 'delete' || act === 'archive' || act === 'rename')) {
+        return fail(act === 'rename' ? '主聊天名称不可修改' : '不能归档或删除主聊天')
+      }
+      const currentConv = s.binding.conversationId
+      const currentSide = currentConv !== 'main'
+      if (currentSide && currentConv === sid && (act === 'archive' || act === 'delete')) {
+        const sw = await this.doSwitchSession(entry, 'main')
+        if (!sw.ok) return fail(sw.error ?? '切换回主聊天失败')
+      }
+      try {
+        const live = entry.session
+        if (!live) return fail('会话已断开')
+        await entry.transport.manageSession(
+          live.binding,
+          act as 'rename' | 'pin' | 'unpin' | 'archive' | 'unarchive' | 'delete',
+          sid,
+          typeof title === 'string' ? title : undefined
+        )
+      } catch (err) {
+        return fail(`会话操作失败：${errText(err)}`)
+      }
+      await this.refreshSessionsInternal(entry)
+      // 站点 sessions.list 默认不返回已归档会话：本地保留归档项以便本会话内「恢复/删除」
+      if (act === 'archive' && beforeInfo && !(entry.sessions ?? []).some((x) => x.sessionId === sid)) {
+        entry.sessions = [...(entry.sessions ?? []), { ...beforeInfo, archived: true }]
+      }
+      if (act === 'delete' && entry.sessions) {
+        entry.sessions = entry.sessions.filter((x) => x.sessionId !== sid)
+      }
+      this.publishNow(entry)
+      return { ok: true, snapshot: this.build(accountId, entry) }
+    })
+  }
+
   /** 拉取会话列表（主聊天 + 旁聊） */
   listSessions(accountId: string): Promise<ChatSnapshot> {
     const entry = this.entries.get(accountId)

@@ -67,6 +67,13 @@ const api = {
       title?: string
     ): Promise<{ ok: boolean; error?: string; snapshot: ChatSnapshot }> =>
       ipcRenderer.invoke('chat:createSession', id, title),
+    sessionAction: (
+      id: string,
+      action: 'rename' | 'pin' | 'unpin' | 'archive' | 'unarchive' | 'delete',
+      sessionId: string,
+      title?: string
+    ): Promise<{ ok: boolean; error?: string; snapshot: ChatSnapshot }> =>
+      ipcRenderer.invoke('chat:sessionAction', id, action, sessionId, title),
     older: (id: string): Promise<ChatSnapshot> => ipcRenderer.invoke('chat:older', id),
     search: (query: string, limit?: number): Promise<ChatSearchHit[]> => ipcRenderer.invoke('chat:search', query, limit),
     resourceText: (

@@ -227,6 +227,15 @@ export class SimulatedChatTransport implements ChatTransport {
           options: [{ label: '方案甲' }, { label: '方案乙' }]
         })
       }
+      if (send.text.includes('链接')) {
+        demoAttachments.push({
+          kind: 'card',
+          title: '参考链接',
+          subtitle: '模拟演练卡片示例',
+          links: [{ label: '示例链接', url: 'https://example.com/demo', host: 'example.com' }],
+          complex: true
+        })
+      }
       if (send.text.includes('演示资源')) {
         demoAttachments.push(
           {

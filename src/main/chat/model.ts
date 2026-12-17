@@ -34,6 +34,13 @@ export interface ChatTransport {
   listSessions?(binding: Binding): Promise<import('../../shared/chat.ts').ChatSessionInfo[]>
   /** 可选：新建旁聊会话（session.start，可选 rename） */
   startSession?(binding: Binding, title?: string): Promise<string>
+  /** 可选：管理旁聊会话（rename / pin / unpin / archive / unarchive / delete） */
+  manageSession?(
+    binding: Binding,
+    action: 'rename' | 'pin' | 'unpin' | 'archive' | 'unarchive' | 'delete',
+    sessionId: string,
+    title?: string
+  ): Promise<{ ok: boolean }>
   /** 可选：服务端未读数（chat.unread_count） */
   unreadCount?(binding: Binding): Promise<{ threadId?: string; unreadCount: number; seenAtMs?: number }>
   /** 可选：标记当前会话已读（chat.mark_seen） */
