@@ -22,7 +22,18 @@ export function ndjson(obj) {
 
 export function httpJson(obj, status = 200) {
   const text = JSON.stringify(obj)
-  return { status, headers: [['content-type', 'application/json']], text, json: () => JSON.parse(text) }
+  return { status, headers: [['content-type', 'application/json']], bytes: bytesOf(text), text, json: () => JSON.parse(text) }
+}
+
+export function httpBytes(bytes, contentType = 'application/octet-stream', status = 200) {
+  const data = bytes instanceof Uint8Array ? bytes : bytesOf(String(bytes))
+  return {
+    status,
+    headers: [['content-type', contentType]],
+    bytes: data,
+    text: new TextDecoder().decode(data),
+    json: () => JSON.parse(new TextDecoder().decode(data))
+  }
 }
 
 export class MockGatewayHub {
@@ -36,6 +47,9 @@ export class MockGatewayHub {
     this.cancelHandler = new Map()
     this.pingRequests = 0
     this.historyHandlers = new Map() // accountId -> async (init, client) => HttpResult-like
+    this.httpHandlers = new Map() // accountId -> async (init, client) => HttpResult-like | undefined
+    this.resourceFiles = new Map() // workspace 相对路径 -> { data, mime }
+    this.resourceRequests = []
     this.streamRequests = []
     this.historyRequests = []
     this.connects = 0
@@ -75,6 +89,12 @@ export class MockGatewayHub {
   }
   setCancelHandler(accountId, fn) {
     this.cancelHandler.set(accountId, fn)
+  }
+  setHttpHandler(accountId, fn) {
+    this.httpHandlers.set(accountId, fn)
+  }
+  setResourceFile(rel, data, mime = 'application/octet-stream') {
+    this.resourceFiles.set(rel, { data: data instanceof Uint8Array ? data : bytesOf(String(data)), mime })
   }
   createClient(accountId) {
     return new MockGatewayClient(this, accountId)
@@ -215,6 +235,20 @@ export class MockGatewayClient {
       const handler = this.hub.cancelHandler?.get?.(this.accountId)
       if (handler) return handler(init, this)
       return httpJson({ ok: true, cancelled: true })
+    }
+    if (path.startsWith('/fs/raw/')) {
+      const rel = path
+        .slice('/fs/raw/'.length)
+        .split('/')
+        .map((seg) => decodeURIComponent(seg))
+        .join('/')
+      this.hub.resourceRequests.push({ accountId: this.accountId, rel, init })
+      const handler = this.hub.httpHandlers.get(this.accountId)
+      const handled = handler ? await handler(init, this) : undefined
+      if (handled) return handled
+      const file = this.hub.resourceFiles.get(rel)
+      if (file) return httpBytes(file.data, file.mime)
+      return httpJson({ ok: false, error: 'not_found' }, 404)
     }
     if (path === '/chat/stream') {
       this.hub.streamRequests.push({ accountId: this.accountId, init, body: init.body, nodeId: init.body?.node_id })

@@ -47,12 +47,20 @@ Muse Panel 现在**只有轻量聊天模式**：每列由主进程直连 Muse �
 - 右键引用：改为整条消息逐行引用，不再截断行数/字数。
 - Markdown/卡片：围栏代码块与 markdown 附件显示为带复制按钮的卡片；`delta.presentation` 解析 `options/choices/buttons/actions/...` 生成可点击选项，点击后按选项文字作为用户消息发送；通用 `card` 文案改为「交互内容/互动卡片」，不识别到标题时不再只显示生硬的「卡片」。
 - 未连接状态页：显示「尚未连接」+ 渐变加载按钮/旋转指示，不再显示旧的「轻量通道尚未连接…」+普通重试按钮。
-- **仍未实现**：生成文档/图片的真实预览与下载（当前只展示元数据卡片/Markdown 文本卡片；无法从 presentation/resource 拉取二进制图片/文件，也没有下载按钮）；复杂原生 presentation 的专用交互协议（如 experience/widget_element 等）未完整复刻，选项点击只是按文字发送普通消息。
+- **仍未实现**：复杂原生 presentation 的专用交互协议（如 experience/widget_element 等）未完整复刻，选项点击只是按文字发送普通消息。
+
+### 0.3.2 生成物真实预览/下载（2026-12-17 晚，本轮完成）
+- **元数据提取（`src/main/chat/lightweight/media.ts`）**：支持真实 `delta.presentation` 的 `payload.data.file` 结构（`label`/`mime`/`byte_len`/`missing`/`path: sandbox://workspace/...`/`variants.original`）以及 `resources`/`presentations`/`attachments`/`widgets`；`AttachmentInfo` 新增不透明 `resourceId?`、`missing?`。`resourceId` 只由主进程保存内部路径/URL，渲染层拿不到远端路径。历史同步里的 `delta.presentation` 也提取附件并注册引用。
+- **资源读取（主进程）**：`LightweightChatTransport.fetchResource` 经当前连接 **`GET /fs/raw/<workspace 相对路径>`** 取回字节（Bob 真实文件实测 HTTP 200、1910 字节与 `byte_len` 一致）；只允许 `workspace/` 子树并拒绝 `..`/编码穿越/控制字符/不可信域；图片上限 12MB、其他文件 25MB、文本预览 1MB；`GatewayClient.http` 支持 `maxBytes` 与原始 `bytes`（超限即断流不占内存）；失败回退可信域 http 地址，再回退内联 data。
+- **受限 IPC（`src/main/index.ts` + `preload/panel.ts`）**：`chat.resourceText`（Markdown/文本预览）、`chat.resourceData`（图片 data URL 预览）、`chat.saveResource`（系统保存对话框写盘，默认下载目录，文件名净化）；错误映射为中文提示（不可用/未连接/过大/404/不支持/不在允许范围），不自动重试网络请求之外的动作。
+- **界面（`ChatColumn.tsx` + `styles.css`）**：图片卡片内联预览（懒加载、点击打开大图灯箱）、下载按钮、加载/失败重试状态；Markdown 文件卡片按 `resourceId` 惰性拉取正文渲染并带复制/下载按钮；普通文件（PDF/文档等）卡片带下载按钮；`missing` 文件显示「文件已失效」且不提供下载；渲染层有文本/图片（≤64MB）小缓存避免重复拉取。
+- **M4 验证（只读真实 + 测试）**：`node --test tests/*.test.mjs` **66/66**（新增 `mediaResources` 4 项 + `lightweightTransport` 5 项）；`tsc --noEmit`、`electron-vite build` 通过；Electron 回归 `pages/chat/chat8/p2/p1` 全 PASS；真实只读脚本（Bob `amv943pa1`）：历史 30 条中 4 个带 `resourceId` 文件，读取真实 Markdown 文件 1910 字节与 `byte_len` 一致，未知 id 报 `RESOURCE_NOT_FOUND`，`/chat/stream` 调用 0 次 → `RESOURCE REAL PASS`；未发送真实消息、未改正式 App。
 
 ### 0.4 当前残留限制 / 未完成（Panel 侧，非本轮阻断）
 - **审批入口**：因用户要求移除网页聊天模式，聊天列内审批只提示「请在 muse.ai 官方网页处理」，应用内不再有完整网页按钮；审批需用户自行在官方网页操作（若后续要恢复应用内审批，需要单独设计独立窗口/恢复入口）。
 - **真实异常与稳定性**：真实断网/重连（重连后历史不重不漏）、VM 冷唤醒耗时/提示、半条回复后重启、多设备并发归属尚未真机复测；真实消息发送仍需逐条用户授权。
 - **附件大文件**：>8MB 走 `file_ref` 分块上传（`/fs/write`）未实现；目前仅内联 base64，限制见上。
+- **生成物预览/下载已实现**（见 0.3.2）：图片/Markdown/文件卡片预览与下载；剩余：复杂 presentation/widget 专用交互、>25MB 流式下载、缩略图路由未使用。
 - **旁聊/多会话**：仅 `main` 会话；`session_id` 多会话未接入。
 - **首次身份绑定确认 UI**：当前以首次成功绑定为基线，无独立确认弹窗。
 - **未读接入服务端**：仍是快照+已读锚点推导；`chat.mark_seen`/`chat.unread_count` 未接入。
@@ -63,7 +71,7 @@ Muse Panel 现在**只有轻量聊天模式**：每列由主进程直连 Muse �
 ### 0.4.1 全部待办总表（2026-12-17 整理）
 
 **A. Muse Panel（当前仓库，按优先级）**
-1. 生成物真实预览/下载：从 `presentations/resources` 拉取生成图片、PDF、文档二进制并展示/下载（当前仅元数据卡片/Markdown 文本卡片，**不能显示或下载**）。
+1. ~~生成物真实预览/下载~~（2026-12-17 完成，见 0.3.2：`GET /fs/raw/` 真实预览与下载，图片/Markdown/文件卡片）。
 2. 附件大文件：>8MB 走 `file_ref` + `/fs/write` 分块上传（原生站点文件约 25MB、视频约 100MB；当前内联 base64 限单个 8MB/5 个/总 20MB）。
 3. 复杂 presentation/widget 交互：当前仅解析通用 `options/choices/buttons/actions/...` 并按选项文字发送普通消息；专用交互协议（experience/widget_element、地图、购物、日程等）未完整复刻。
 4. 审批：网页聊天模式已移除，列内只提示「请在 muse.ai 官方网页处理」并显示等待审批；需决定/实现应用内独立审批入口或保持仅提示。

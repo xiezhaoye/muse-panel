@@ -53,6 +53,21 @@ const api = {
     verify: (id: string, sendId: string): Promise<ChatSnapshot> => ipcRenderer.invoke('chat:verify', id, sendId),
     older: (id: string): Promise<ChatSnapshot> => ipcRenderer.invoke('chat:older', id),
     search: (query: string, limit?: number): Promise<ChatSearchHit[]> => ipcRenderer.invoke('chat:search', query, limit),
+    resourceText: (
+      id: string,
+      resourceId: string
+    ): Promise<{ ok: boolean; text?: string; mime?: string; size?: number; name?: string; error?: string }> =>
+      ipcRenderer.invoke('chat:resourceText', id, resourceId),
+    resourceData: (
+      id: string,
+      resourceId: string
+    ): Promise<{ ok: boolean; dataUrl?: string; mime?: string; size?: number; name?: string; error?: string }> =>
+      ipcRenderer.invoke('chat:resourceData', id, resourceId),
+    saveResource: (
+      id: string,
+      resourceId: string
+    ): Promise<{ ok: boolean; canceled?: boolean; path?: string; size?: number; error?: string }> =>
+      ipcRenderer.invoke('chat:saveResource', id, resourceId),
     onSnapshot: (cb: (accountId: string, snapshot: ChatSnapshot) => void): (() => void) => {
       const h = (_e: unknown, accountId: string, snapshot: ChatSnapshot): void => cb(accountId, snapshot)
       ipcRenderer.on('chat:snapshot', h)

@@ -34,12 +34,16 @@ export interface HttpRequestInit {
   body?: unknown
   headers?: Array<[string, string]>
   timeoutMs?: number
+  /** 响应体字节上限（超过即断开并报 GATEWAY_RESPONSE_TOO_LARGE，避免大文件占满内存） */
+  maxBytes?: number
 }
 
 export interface HttpResult {
   status: number
   headers: Array<[string, string]>
   text: string
+  /** 原始响应字节（二进制响应如图片/文件；模拟网关可不提供） */
+  bytes?: Uint8Array
   json(): unknown
 }
 
@@ -53,6 +57,8 @@ interface Channel {
   resolveDone: (r: HttpResult) => void
   rejectDone: (e: Error) => void
   parts: Uint8Array[]
+  totalBytes: number
+  maxBytes?: number
   onData?: (d: Uint8Array) => void
   finished: boolean
   streaming: boolean
@@ -289,6 +295,11 @@ export class GatewayClient {
 
   private deliver(ch: Channel, data: Uint8Array): void {
     if (ch.finished) return
+    ch.totalBytes += data.length
+    if (ch.maxBytes != null && ch.totalBytes > ch.maxBytes) {
+      this.failChannel(ch, new Error('GATEWAY_RESPONSE_TOO_LARGE'))
+      return
+    }
     ch.parts.push(data)
     try {
       ch.onData?.(data)
@@ -302,10 +313,16 @@ export class GatewayClient {
     ch.finished = true
     if (ch.timer) clearTimeout(ch.timer)
     this.channels.delete(ch.streamId)
+    const bytes = cat(...ch.parts)
+    let decoded: string | null = null
     const res: HttpResult = {
       status: ch.status,
       headers: ch.headers,
-      text: new TextDecoder().decode(cat(...ch.parts)),
+      bytes,
+      get text() {
+        if (decoded === null) decoded = new TextDecoder().decode(bytes)
+        return decoded
+      },
       json() {
         return JSON.parse(this.text)
       }
@@ -347,7 +364,13 @@ export class GatewayClient {
     }
   }
 
-  private makeChannel(streamId: number, streaming: boolean, onData?: (d: Uint8Array) => void, timeoutMs = 30_000): Channel {
+  private makeChannel(
+    streamId: number,
+    streaming: boolean,
+    onData?: (d: Uint8Array) => void,
+    timeoutMs = 30_000,
+    maxBytes?: number
+  ): Channel {
     let resolveHead!: (h: { status: number; headers: Array<[string, string]> }) => void
     let rejectHead!: (e: Error) => void
     let resolveDone!: (r: HttpResult) => void
@@ -374,6 +397,8 @@ export class GatewayClient {
       resolveDone,
       rejectDone,
       parts: [],
+      totalBytes: 0,
+      maxBytes,
       onData,
       finished: false,
       streaming,
@@ -391,7 +416,7 @@ export class GatewayClient {
     const hasBody = init.body !== undefined && init.body !== null
     const bodyBytes = hasBody ? new TextEncoder().encode(JSON.stringify(init.body)) : null
     const headers = [...DEFAULT_HEADERS(hasBody), ...(init.headers ?? [])]
-    const ch = this.makeChannel(streamId, false, undefined, init.timeoutMs ?? 60_000) as Channel & { done: Promise<HttpResult> }
+    const ch = this.makeChannel(streamId, false, undefined, init.timeoutMs ?? 60_000, init.maxBytes) as Channel & { done: Promise<HttpResult> }
     const appReq = encodeAppRequest({ verb: init.verb, path: init.path, headers, body: bodyBytes, endBody: true })
     try {
       await this.sendPayload(streamId, appReq)

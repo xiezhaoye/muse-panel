@@ -28,6 +28,12 @@ export interface ChatTransport {
    * 但不由通道广播，由调用方直接应用到会话。通道不存在时调用方自行补序号。
    */
   local?(binding: Binding, payload: Payload): ChatEvent
+  /** 可选：读取生成物资源文件（只读；经当前连接取回字节，不写入远端） */
+  fetchResource?(
+    binding: Binding,
+    resourceId: string,
+    opts?: { maxBytes?: number }
+  ): Promise<{ bytes: Uint8Array; mime: string; name: string; size: number }>
   /** 可选：删除某账号的通道状态（如账号被删除时） */
   removeAccount?(accountId: string): void
   /** 可选：释放某账号的连接/订阅但保留未确认发送的最小核对记录（窗口关闭等场景） */

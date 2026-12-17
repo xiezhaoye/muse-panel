@@ -26,6 +26,12 @@ Muse 网页聊天的数据面是私有的 Noise 网关。本机主进程现在�
    - `POST /chat/stream`（`{items:[{type:'text',text}],node_id,capabilities:[]}`）→ `{channel, message_id, reply_to_message_id, session_id}`（`message_id` 即被接受的用户消息 ID，用于投递核对）。
    - 相关事件：`message.user`；`delta.message_start`（`message_id` 助手消息 ID、`message_seq`）；`delta.text_append`（`text` 增量、`message_seq`）；`delta.message_done`（`status`、`transcript`）；`delta.tool_start` / `delta.tool_done`；`approvals.snapshot`；其余（`agent.status`、`task.status`、`model_lock.updated`、`widget.state_updated` 等）暂忽略。
    - 数据不做 zstd 压缩协商（请求不加压缩头，响应也直接返回未压缩 JSON）。
+5. **生成物文件读取（2026-12-17 补测）**：
+   - 真实历史里的文件类 `delta.presentation` 形状：`payload.data.file = { byte_len, height, label, mime, missing, path: "sandbox://workspace/...", variants: { original: "https://<vm>.metaaivm.com/media/raw/workspace/..." }, width }`（`payload` 无顶层 `kind` 时以 `mime`/扩展名判定类型）。
+   - 文件字节走网关 daemon 路由 **`GET /fs/raw/<workspace 相对路径>`**（路径段 percent-encode，只能取 `workspace/` 子树）：Bob 真实文件 `首检延迟聚合对照`（`workspace/proactivity/2026-12-17-hook-delay-fleet-draft-v2.md`）返回 HTTP 200，1910 字节，与 `byte_len` 完全一致。
+   - `POST /fs/read` 需要额外 `offset` 字段（返回 422 `missing field offset`），当前未采用；`GET /fs/thumbnail/<path>` 返回 202（异步生成缩略图），暂未使用。
+   - `variants.original` 的 `https://<vm>.metaaivm.com/media/raw/...` 在 M4 网络实测 DNS 无法解析（`ERR_NAME_NOT_RESOLVED`），只作为理论回退；Panel 以 `/fs/raw/` 为主路径。
+   - `/api/session/fileserver-read?path=...` 返回 200 但此场景无正文数据，未采用。
 
 ## Muse Panel 内的实现
 
@@ -47,6 +53,6 @@ Muse 网页聊天的数据面是私有的 Noise 网关。本机主进程现在�
 
 - 逆向的是站点私有协议，无官方支持，随时可能因站点升级失效；失效时列内显示不可用原因，不会隐式退回完整网页。
 - 仅实现 standard 握手路径；如云端会话下发 confidential / RV challenge 信封（需要 recovery key 证明），当前会明确报错 `GATEWAY_RV_CHALLENGE_UNSUPPORTED`，不会尝试绕过。
-- 事件覆盖：文本流、工具起止、审批快照、用户/助手消息映射；附件/生成卡片（`delta.presentation` 等）只标记「含附件或卡片」，不渲染；群聊/旁聊/多会话（`session_id`）未接入，当前只使用主会话。
+- 事件覆盖：文本流、工具起止、审批快照、用户/助手消息映射；`delta.presentation` / `resources` 中的图片、Markdown、文件生成物已支持真实预览与下载（走 `GET /fs/raw/`，见上）；复杂 presentation/widget 专用交互协议仍未完整复刻；群聊/旁聊/多会话（`session_id`）未接入，当前只使用主会话。
 - `node_id` 目前为每次连接随机 UUID（未做设备注册）；会话空闲后连接关闭，再次打开遇到云端休眠时首次连接可能需要数十秒（带 wake 重试）。
 - 没有做长期重连/心跳压测，也没有做真实内存对比。

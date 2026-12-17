@@ -816,3 +816,153 @@ test('P1 加载更早消息：before_seq 返回不含游标本身也不报 MISSI
   manager.dispose()
   transport.dispose()
 })
+
+test('生成物文件：真实 presentation file 结构提取资源引用并通过 /fs/raw 只读取回', async () => {
+  const { hub, transport, manager } = setup()
+  const rel = 'workspace/proactivity/2026-12-17-hook-delay-fleet-draft-v2.md'
+  const content = '# 首检延迟聚合\n\n正文内容\n'
+  hub.setResourceFile(rel, content, 'text/markdown')
+  await manager.setVisible('bob', true)
+  await wait(10)
+  hub.pushEvent('bob', 'delta.message_start', { message_id: 'm-file', reply_to_message_id: 'u1' })
+  hub.pushEvent('bob', 'delta.text_append', { message_id: 'm-file', text: '生成了草稿' }, { seq: 2 })
+  hub.pushEvent('bob', 'delta.presentation', {
+    message_id: 'm-file',
+    data: {
+      fallback_text: '已生成文件',
+      file: {
+        byte_len: Buffer.byteLength(content),
+        height: 579,
+        label: '首检延迟聚合对照',
+        mime: 'text/markdown',
+        missing: false,
+        path: `sandbox://${rel}`,
+        variants: { original: `https://e3a1decc-2713-4555-8654-71745d57b564.metaaivm.com/media/raw/${rel}` },
+        width: 900
+      }
+    }
+  })
+  await waitFor(() => (manager.snapshot('bob').messages.find((m) => m.messageId === 'm-file')?.attachments?.length ?? 0) === 1)
+  const att = manager.snapshot('bob').messages.find((m) => m.messageId === 'm-file').attachments[0]
+  assert.equal(att.kind, 'markdown')
+  assert.equal(att.title, '首检延迟聚合对照')
+  assert.equal(att.mime, 'text/markdown')
+  assert.equal(att.sizeBytes, Buffer.byteLength(content))
+  assert.match(att.resourceId, /^res_[0-9a-f]{16}$/)
+  assert.equal(att.host, 'e3a1decc-2713-4555-8654-71745d57b564.metaaivm.com')
+  assert.equal(att.text, undefined, '真实 presentation 不带正文文本，需要按 resourceId 读取预览')
+  // 只读取回
+  const r = await manager.readResource('bob', att.resourceId)
+  assert.equal(new TextDecoder().decode(r.bytes), content)
+  assert.equal(r.mime, 'text/markdown')
+  assert.equal(r.name, '首检延迟聚合对照.md')
+  assert.equal(hub.resourceRequests.at(-1).rel, rel)
+  // 该请求未触发任何发送
+  assert.equal(hub.streamRequests.length, 0)
+  manager.dispose()
+  transport.dispose()
+})
+
+test('生成物图片：image 预览读取、maxBytes 上限、缺失文件与 404', async () => {
+  const { hub, transport, manager } = setup()
+  const png = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4])
+  hub.setResourceFile('workspace/gen/pic.png', png, 'image/png')
+  await manager.setVisible('bob', true)
+  await wait(10)
+  hub.pushEvent('bob', 'delta.message_start', { message_id: 'm-img', reply_to_message_id: 'u1' })
+  hub.pushEvent('bob', 'delta.presentation', {
+    message_id: 'm-img',
+    kind: 'image',
+    data: { file: { label: '生成图.png', mime: 'image/png', path: 'sandbox://workspace/gen/pic.png', byte_len: png.length } }
+  })
+  hub.pushEvent('bob', 'delta.message_start', { message_id: 'm-miss', reply_to_message_id: 'u1' })
+  hub.pushEvent('bob', 'delta.presentation', {
+    message_id: 'm-miss',
+    kind: 'file',
+    data: { file: { label: '旧文件.pdf', mime: 'application/pdf', path: 'sandbox://workspace/old/gone.pdf', missing: true } }
+  })
+  hub.pushEvent('bob', 'delta.message_start', { message_id: 'm-404', reply_to_message_id: 'u1' })
+  hub.pushEvent('bob', 'delta.presentation', {
+    message_id: 'm-404',
+    kind: 'file',
+    data: { file: { label: '不存在.pdf', mime: 'application/pdf', path: 'sandbox://workspace/old/missing.pdf' } }
+  })
+  await waitFor(() => (manager.snapshot('bob').messages.find((m) => m.messageId === 'm-img')?.attachments?.length ?? 0) === 1)
+  await waitFor(() => (manager.snapshot('bob').messages.find((m) => m.messageId === 'm-miss')?.attachments?.length ?? 0) === 1)
+  await waitFor(() => (manager.snapshot('bob').messages.find((m) => m.messageId === 'm-404')?.attachments?.length ?? 0) === 1)
+  const img = manager.snapshot('bob').messages.find((m) => m.messageId === 'm-img').attachments[0]
+  assert.equal(img.kind, 'image')
+  assert.match(img.resourceId, /^res_/)
+  const got = await manager.readResource('bob', img.resourceId)
+  assert.deepEqual([...got.bytes], [...png])
+  assert.equal(got.mime, 'image/png')
+  await assert.rejects(() => manager.readResource('bob', img.resourceId, { maxBytes: 4 }), /RESOURCE_TOO_LARGE/)
+  const miss = manager.snapshot('bob').messages.find((m) => m.messageId === 'm-miss').attachments[0]
+  assert.equal(miss.missing, true)
+  assert.equal(miss.resourceId, undefined)
+  const gone = manager.snapshot('bob').messages.find((m) => m.messageId === 'm-404').attachments[0]
+  assert.ok(gone.resourceId)
+  await assert.rejects(() => manager.readResource('bob', gone.resourceId), /RESOURCE_HTTP_404/)
+  await assert.rejects(() => manager.readResource('bob', 'res_0000000000000000'), /RESOURCE_NOT_FOUND/)
+  manager.dispose()
+  transport.dispose()
+})
+
+test('生成物路径安全：只允许 workspace 子树，拒绝越界/不可信域且不发出读取请求', async () => {
+  const { hub, transport, manager } = setup()
+  await manager.setVisible('bob', true)
+  await wait(10)
+  const cases = [
+    'sandbox://workspace/../etc/passwd',
+    '/fs/raw/etc/passwd',
+    '/home/hatch/secret.txt',
+    'https://evil.example.com/media/raw/workspace/x.png',
+    'workspace/%2e%2e/%2e%2e/etc/passwd'
+  ]
+  for (let i = 0; i < cases.length; i++) {
+    hub.pushEvent('bob', 'delta.message_start', { message_id: `m-bad-${i}`, reply_to_message_id: 'u1' })
+    hub.pushEvent('bob', 'delta.presentation', {
+      message_id: `m-bad-${i}`,
+      kind: 'image',
+      data: { file: { label: `bad${i}.png`, mime: 'image/png', path: cases[i] } }
+    })
+  }
+  await waitFor(() => (manager.snapshot('bob').messages.find((m) => m.messageId === 'm-bad-4')?.attachments?.length ?? 0) === 1)
+  for (let i = 0; i < cases.length; i++) {
+    const att = manager.snapshot('bob').messages.find((m) => m.messageId === `m-bad-${i}`).attachments[0]
+    assert.equal(att.resourceId, undefined, `越界路径不应生成资源引用: ${cases[i]}`)
+  }
+  assert.equal(hub.resourceRequests.length, 0)
+  manager.dispose()
+  transport.dispose()
+})
+
+test('历史 delta.presentation：同步时也提取附件并注册资源引用', async () => {
+  const { hub, transport, manager } = setup()
+  hub.setResourceFile('workspace/proactivity/hist.md', '历史文件', 'text/markdown')
+  hub.setHistory('bob', [
+    historyEvent('message.user', 'u-h', '生成个文件', 1),
+    historyEvent('message.assistant', 'm-h', '好了', 2, {}, { reply_to_message_id: 'u-h' }),
+    {
+      event_name: 'delta.presentation',
+      message_id: 'm-h',
+      seq: 3,
+      occurred_at_ms: 3,
+      payload: {
+        seq: 3,
+        message_id: 'm-h',
+        data: { file: { label: '历史文件', mime: 'text/markdown', path: 'sandbox://workspace/proactivity/hist.md', byte_len: 12 } }
+      }
+    }
+  ])
+  await manager.setVisible('bob', true)
+  await waitFor(() => (manager.snapshot('bob').messages.find((m) => m.messageId === 'm-h')?.attachments?.length ?? 0) === 1)
+  const att = manager.snapshot('bob').messages.find((m) => m.messageId === 'm-h').attachments[0]
+  assert.equal(att.kind, 'markdown')
+  assert.equal(att.title, '历史文件')
+  assert.ok(att.resourceId)
+  const r = await manager.readResource('bob', att.resourceId)
+  assert.equal(new TextDecoder().decode(r.bytes), '历史文件')
+  manager.dispose()
+  transport.dispose()
+})

@@ -80,12 +80,23 @@ function CopyButton({ text, label = '复制' }: { text: string; label?: string }
   )
 }
 
-function MarkdownCard({ title, text }: { title: string; text: string }): React.JSX.Element {
+function MarkdownCard({
+  title,
+  text,
+  extra
+}: {
+  title: string
+  text: string
+  extra?: React.ReactNode
+}): React.JSX.Element {
   return (
     <div className="chat-md-card">
       <div className="chat-md-head">
         <span className="chat-md-lang">{title}</span>
-        <CopyButton text={text} />
+        <span className="chat-md-actions">
+          {extra}
+          <CopyButton text={text} />
+        </span>
       </div>
       <pre className="chat-code">
         <code>{text.length > 4000 ? text.slice(0, 4000) + '\n…' : text}</code>
@@ -170,58 +181,363 @@ const IconCheck = (): React.JSX.Element => (
   </svg>
 )
 
+// ---------- 生成物资源预览/下载（图片 / Markdown / 文件） ----------
+type PreviewImage = { title: string; dataUrl: string }
+
+const resourceTextCache = new Map<string, string>()
+const resourceImageCache = new Map<string, { dataUrl: string; size: number }>()
+const RESOURCE_IMAGE_CACHE_MAX_BYTES = 64 * 1024 * 1024
+
+function cacheImage(key: string, dataUrl: string, size: number): void {
+  resourceImageCache.delete(key)
+  resourceImageCache.set(key, { dataUrl, size })
+  let total = 0
+  for (const v of resourceImageCache.values()) total += v.size
+  while (resourceImageCache.size > 24 || (total > RESOURCE_IMAGE_CACHE_MAX_BYTES && resourceImageCache.size > 1)) {
+    const first = resourceImageCache.keys().next().value
+    if (first == null) break
+    total -= resourceImageCache.get(first)?.size ?? 0
+    resourceImageCache.delete(first)
+  }
+}
+
+function useResourceText(
+  accountId: string,
+  resourceId?: string
+): { loading: boolean; text?: string; error?: string; retry: () => void } {
+  const [nonce, setNonce] = useState(0)
+  const [state, setState] = useState<{ loading: boolean; text?: string; error?: string }>(() => {
+    if (!resourceId) return { loading: false }
+    const cached = resourceTextCache.get(`${accountId}:${resourceId}`)
+    return cached != null ? { loading: false, text: cached } : { loading: true }
+  })
+  useEffect(() => {
+    if (!resourceId) return
+    const key = `${accountId}:${resourceId}`
+    if (nonce === 0) {
+      const cached = resourceTextCache.get(key)
+      if (cached != null) {
+        setState({ loading: false, text: cached })
+        return
+      }
+    }
+    let alive = true
+    setState({ loading: true })
+    window.panel.chat
+      .resourceText(accountId, resourceId)
+      .then((r) => {
+        if (!alive) return
+        if (r.ok && typeof r.text === 'string') {
+          resourceTextCache.delete(key)
+          resourceTextCache.set(key, r.text)
+          while (resourceTextCache.size > 40) {
+            const first = resourceTextCache.keys().next().value
+            if (first == null) break
+            resourceTextCache.delete(first)
+          }
+          setState({ loading: false, text: r.text })
+        } else {
+          setState({ loading: false, error: r.error || '读取失败' })
+        }
+      })
+      .catch((e: unknown) => {
+        if (alive) setState({ loading: false, error: String((e as Error)?.message || e) })
+      })
+    return () => {
+      alive = false
+    }
+  }, [accountId, resourceId, nonce])
+  return { ...state, retry: () => setNonce((n) => n + 1) }
+}
+
+function useResourceImage(
+  accountId: string,
+  resourceId?: string
+): { loading: boolean; dataUrl?: string; error?: string; retry: () => void } {
+  const [nonce, setNonce] = useState(0)
+  const [state, setState] = useState<{ loading: boolean; dataUrl?: string; error?: string }>(() => {
+    if (!resourceId) return { loading: false }
+    const cached = resourceImageCache.get(`${accountId}:${resourceId}`)
+    return cached ? { loading: false, dataUrl: cached.dataUrl } : { loading: true }
+  })
+  useEffect(() => {
+    if (!resourceId) return
+    const key = `${accountId}:${resourceId}`
+    if (nonce === 0) {
+      const cached = resourceImageCache.get(key)
+      if (cached) {
+        setState({ loading: false, dataUrl: cached.dataUrl })
+        return
+      }
+    }
+    let alive = true
+    setState({ loading: true })
+    window.panel.chat
+      .resourceData(accountId, resourceId)
+      .then((r) => {
+        if (!alive) return
+        if (r.ok && r.dataUrl) {
+          cacheImage(key, r.dataUrl, r.size ?? r.dataUrl.length)
+          setState({ loading: false, dataUrl: r.dataUrl })
+        } else {
+          setState({ loading: false, error: r.error || '读取失败' })
+        }
+      })
+      .catch((e: unknown) => {
+        if (alive) setState({ loading: false, error: String((e as Error)?.message || e) })
+      })
+    return () => {
+      alive = false
+    }
+  }, [accountId, resourceId, nonce])
+  return { ...state, retry: () => setNonce((n) => n + 1) }
+}
+
+function useResourceDownload(
+  accountId: string,
+  onToast?: (text: string) => void
+): { busy: boolean; download: (resourceId?: string) => void } {
+  const [busy, setBusy] = useState(false)
+  const download = (resourceId?: string): void => {
+    if (!resourceId || busy) return
+    setBusy(true)
+    window.panel.chat
+      .saveResource(accountId, resourceId)
+      .then((r) => {
+        if (!r.ok) onToast?.(r.error || '保存失败')
+        else if (!r.canceled) onToast?.(`已保存${r.path ? `：${r.path.split('/').pop()}` : ''}`)
+      })
+      .catch(() => onToast?.('保存失败'))
+      .finally(() => setBusy(false))
+  }
+  return { busy, download }
+}
+
+function AttachmentImageCard({
+  accountId,
+  a,
+  onPreview,
+  onToast
+}: {
+  accountId: string
+  a: AttachmentInfo
+  onPreview?: (img: PreviewImage) => void
+  onToast?: (text: string) => void
+}): React.JSX.Element {
+  const { loading, dataUrl, error, retry } = useResourceImage(accountId, a.resourceId)
+  const { busy, download } = useResourceDownload(accountId, onToast)
+  return (
+    <div className="chat-attach-image">
+      {loading ? (
+        <div className="chat-attach-imgload">
+          <span className="chat-spinner" /> 图片加载中…
+        </div>
+      ) : error ? (
+        <div className="chat-attach-imgerr">
+          <span className="chat-attach-err">{error}</span>
+          <span className="chat-attach-inline-actions">
+            <button className="chat-attach-btn" onClick={retry}>
+              重试
+            </button>
+            <button className="chat-attach-btn" disabled={busy} onClick={() => download(a.resourceId)}>
+              {busy ? '保存中…' : '下载'}
+            </button>
+          </span>
+        </div>
+      ) : dataUrl ? (
+        <button
+          className="chat-attach-imgbtn"
+          title="点击查看大图"
+          onClick={() => onPreview?.({ title: a.title, dataUrl })}
+        >
+          <img src={dataUrl} alt={a.title} loading="lazy" />
+        </button>
+      ) : null}
+      <div className="chat-attach-imgmeta">
+        <span className="chat-attach-meta">
+          <span className="chat-attach-title" title={a.title}>
+            {a.title}
+          </span>
+          <span className="chat-attach-sub">
+            图片{a.mime ? ` · ${a.mime}` : ''}
+            {a.sizeBytes ? ` · ${formatSize(a.sizeBytes)}` : ''}
+          </span>
+        </span>
+        <button className="chat-attach-btn" disabled={busy} onClick={() => download(a.resourceId)}>
+          {busy ? '保存中…' : '下载'}
+        </button>
+      </div>
+    </div>
+  )
+}
+
+function AttachmentMarkdownCard({
+  accountId,
+  a,
+  onToast
+}: {
+  accountId: string
+  a: AttachmentInfo
+  onToast?: (text: string) => void
+}): React.JSX.Element {
+  const inline = !!a.text
+  const { loading, text, error, retry } = useResourceText(accountId, inline ? undefined : a.resourceId)
+  const { busy, download } = useResourceDownload(accountId, onToast)
+  const downloadBtn = a.resourceId ? (
+    <button className="chat-copy-btn" disabled={busy} onClick={() => download(a.resourceId)}>
+      {busy ? '保存中…' : '下载'}
+    </button>
+  ) : null
+  if (inline && a.text) return <MarkdownCard title={a.title} text={a.text} extra={downloadBtn} />
+  if (loading) {
+    return (
+      <div className="chat-attach-card markdown">
+        <span className="chat-attach-icon">
+          <IconFile />
+        </span>
+        <span className="chat-attach-meta">
+          <span className="chat-attach-title">{a.title}</span>
+          <span className="chat-attach-sub">Markdown · 加载预览…</span>
+        </span>
+      </div>
+    )
+  }
+  if (error) {
+    return (
+      <div className="chat-attach-card file">
+        <span className="chat-attach-icon">
+          <IconFile />
+        </span>
+        <span className="chat-attach-meta">
+          <span className="chat-attach-title" title={a.title}>
+            {a.title}
+          </span>
+          <span className="chat-attach-sub">{a.missing ? '文件已失效' : `Markdown · ${error}`}</span>
+        </span>
+        <span className="chat-attach-inline-actions">
+          {!a.missing && (
+            <button className="chat-attach-btn" onClick={retry}>
+              重试
+            </button>
+          )}
+          {downloadBtn}
+        </span>
+      </div>
+    )
+  }
+  if (text != null) return <MarkdownCard title={a.title} text={text} extra={downloadBtn} />
+  return (
+    <div className="chat-attach-card markdown">
+      <span className="chat-attach-icon">
+        <IconFile />
+      </span>
+      <span className="chat-attach-meta">
+        <span className="chat-attach-title">{a.title}</span>
+        <span className="chat-attach-sub">Markdown</span>
+      </span>
+      {downloadBtn}
+    </div>
+  )
+}
+
+function AttachmentGenericCard({
+  accountId,
+  a,
+  onOptionPick,
+  onToast,
+  sendLocked
+}: {
+  accountId: string
+  a: AttachmentInfo
+  onOptionPick?: (label: string) => void
+  onToast?: (text: string) => void
+  sendLocked?: boolean
+}): React.JSX.Element {
+  const { busy, download } = useResourceDownload(accountId, onToast)
+  return (
+    <div className={`chat-attach-card ${a.kind}`}>
+      <span className="chat-attach-icon">
+        {a.kind === 'image' ? <IconImage /> : a.kind === 'file' || a.kind === 'markdown' ? <IconFile /> : <IconCard />}
+      </span>
+      <span className="chat-attach-meta">
+        <span className="chat-attach-title" title={a.title}>
+          {a.title}
+        </span>
+        <span className="chat-attach-sub">
+          {ATTACH_LABEL[a.kind]}
+          {a.mime ? ` · ${a.mime}` : ''}
+          {a.sizeBytes ? ` · ${formatSize(a.sizeBytes)}` : ''}
+          {a.host ? ` · ${a.host}` : ''}
+          {a.missing ? ' · 文件已失效' : ''}
+        </span>
+      </span>
+      {a.resourceId && !a.missing ? (
+        <button className="chat-attach-btn" disabled={busy} onClick={() => download(a.resourceId)}>
+          {busy ? '保存中…' : '下载'}
+        </button>
+      ) : null}
+      {a.options?.length ? (
+        <div className="chat-options">
+          {a.options.map((opt, j) => (
+            <button
+              key={`${opt.label}-${j}`}
+              className="chat-option-btn"
+              disabled={sendLocked}
+              title={opt.description || opt.label}
+              onClick={(e) => {
+                e.stopPropagation()
+                onOptionPick?.(opt.label)
+              }}
+            >
+              <span>{opt.label}</span>
+              {opt.description && <small>{opt.description}</small>}
+            </button>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
 function AttachmentCards({
+  accountId,
   items,
   hasAttachment,
   onOptionPick,
+  onPreviewImage,
+  onToast,
   sendLocked
 }: {
+  accountId: string
   items?: AttachmentInfo[]
   hasAttachment?: boolean
   onOptionPick?: (label: string) => void
+  onPreviewImage?: (img: PreviewImage) => void
+  onToast?: (text: string) => void
   sendLocked?: boolean
 }): React.JSX.Element | null {
   if (items?.length) {
     return (
       <div className="chat-attachments">
         {items.map((a, i) => {
-          if (a.kind === 'markdown' && a.text) {
-            return <MarkdownCard key={`${a.kind}-${a.title}-${i}`} title={a.title} text={a.text} />
+          const key = `${a.kind}-${a.title}-${a.resourceId ?? i}`
+          if (a.kind === 'markdown') {
+            return <AttachmentMarkdownCard key={key} accountId={accountId} a={a} onToast={onToast} />
+          }
+          if (a.kind === 'image' && a.resourceId) {
+            return (
+              <AttachmentImageCard key={key} accountId={accountId} a={a} onPreview={onPreviewImage} onToast={onToast} />
+            )
           }
           return (
-            <div key={`${a.kind}-${a.title}-${i}`} className={`chat-attach-card ${a.kind}`}>
-              <span className="chat-attach-icon">
-                {a.kind === 'image' ? <IconImage /> : a.kind === 'file' || a.kind === 'markdown' ? <IconFile /> : <IconCard />}
-              </span>
-              <span className="chat-attach-meta">
-                <span className="chat-attach-title">{a.title}</span>
-                <span className="chat-attach-sub">
-                  {ATTACH_LABEL[a.kind]}
-                  {a.mime ? ` · ${a.mime}` : ''}
-                  {a.sizeBytes ? ` · ${formatSize(a.sizeBytes)}` : ''}
-                  {a.host ? ` · ${a.host}` : ''}
-                </span>
-              </span>
-              {a.options?.length ? (
-                <div className="chat-options">
-                  {a.options.map((opt, j) => (
-                    <button
-                      key={`${opt.label}-${j}`}
-                      className="chat-option-btn"
-                      disabled={sendLocked}
-                      title={opt.description || opt.label}
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        onOptionPick?.(opt.label)
-                      }}
-                    >
-                      <span>{opt.label}</span>
-                      {opt.description && <small>{opt.description}</small>}
-                    </button>
-                  ))}
-                </div>
-              ) : null}
-            </div>
+            <AttachmentGenericCard
+              key={key}
+              accountId={accountId}
+              a={a}
+              onOptionPick={onOptionPick}
+              onToast={onToast}
+              sendLocked={sendLocked}
+            />
           )
         })}
       </div>
@@ -243,6 +559,7 @@ export function ChatColumn({ account, visible, onSeen }: Props): React.JSX.Eleme
   const [loginPhase, setLoginPhase] = useState<'idle' | 'detecting' | 'opening'>('idle')
   const [reconnecting, setReconnecting] = useState(false)
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; text: string } | null>(null)
+  const [previewImage, setPreviewImage] = useState<PreviewImage | null>(null)
   const [toast, setToast] = useState<string | null>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
@@ -723,7 +1040,15 @@ export function ChatColumn({ account, visible, onSeen }: Props): React.JSX.Eleme
               <div key={m.messageId} className={`chat-row ${m.role} older`}>
                 <div className={`chat-msg ${m.role}`} onContextMenu={(e) => openMsgMenu(e, m.text)}>
                   <MessageBody text={m.text} />
-                  <AttachmentCards items={m.attachments} hasAttachment={m.hasAttachment} onOptionPick={(label) => void sendOption(label)} sendLocked={sending} />
+                  <AttachmentCards
+                    accountId={account.id}
+                    items={m.attachments}
+                    hasAttachment={m.hasAttachment}
+                    onOptionPick={(label) => void sendOption(label)}
+                    onPreviewImage={setPreviewImage}
+                    onToast={showToast}
+                    sendLocked={sending}
+                  />
                 </div>
               </div>
             ))}
@@ -755,7 +1080,15 @@ export function ChatColumn({ account, visible, onSeen }: Props): React.JSX.Eleme
                           )}
                         </>
                       )}
-                      <AttachmentCards items={m.attachments} hasAttachment={m.hasAttachment} onOptionPick={(label) => void sendOption(label)} sendLocked={sending} />
+                      <AttachmentCards
+                    accountId={account.id}
+                    items={m.attachments}
+                    hasAttachment={m.hasAttachment}
+                    onOptionPick={(label) => void sendOption(label)}
+                    onPreviewImage={setPreviewImage}
+                    onToast={showToast}
+                    sendLocked={sending}
+                  />
                       {m.role === 'user' && sentFlash === m.messageId && (
                         <div className="chat-sent-state">
                           <IconCheck /> 已发送
@@ -771,7 +1104,15 @@ export function ChatColumn({ account, visible, onSeen }: Props): React.JSX.Eleme
                 <div className="chat-row user">
                   <div className="chat-msg user local" onContextMenu={(e) => openMsgMenu(e, s.text)}>
                     <MessageBody text={s.text} />
-                    <AttachmentCards items={s.attachments} hasAttachment={!!s.attachments?.length} onOptionPick={(label) => void sendOption(label)} sendLocked={sending} />
+                    <AttachmentCards
+                      accountId={account.id}
+                      items={s.attachments}
+                      hasAttachment={!!s.attachments?.length}
+                      onOptionPick={(label) => void sendOption(label)}
+                      onPreviewImage={setPreviewImage}
+                      onToast={showToast}
+                      sendLocked={sending}
+                    />
                     <div className={`chat-send-state ${s.phase}`}>
                       {(s.phase === 'observed' || s.phase === 'submitted') && '发送中…'}
                       {s.phase === 'failed-before-submit' && '未发送（点击前失败）'}
@@ -929,6 +1270,26 @@ export function ChatColumn({ account, visible, onSeen }: Props): React.JSX.Eleme
             <button className="chat-ctxmenu-item" onClick={() => quoteMessage(ctxMenu.text)}>
               引用
             </button>
+          </div>,
+          document.body
+        )}
+      {previewImage &&
+        createPortal(
+          <div
+            className="chat-lightbox"
+            role="dialog"
+            aria-label={previewImage.title}
+            onClick={() => setPreviewImage(null)}
+          >
+            <div className="chat-lightbox-inner" onClick={(e) => e.stopPropagation()}>
+              <img src={previewImage.dataUrl} alt={previewImage.title} />
+              <div className="chat-lightbox-bar">
+                <span className="chat-lightbox-title">{previewImage.title}</span>
+                <button className="chat-lightbox-close" onClick={() => setPreviewImage(null)}>
+                  关闭
+                </button>
+              </div>
+            </div>
           </div>,
           document.body
         )}

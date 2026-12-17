@@ -12,6 +12,7 @@ import {
   webContents
 } from 'electron'
 import { join } from 'node:path'
+import { writeFile } from 'node:fs/promises'
 import {
   configPath,
   flushConfig,
@@ -26,6 +27,7 @@ import { appendUsageLog, initUsageQueue, refreshUsage, saveUsage, usageQueueStat
 import { ChatManager } from './chat/manager'
 import { SimulatedChatTransport } from './chat/simulated'
 import { LightweightChatTransport } from './chat/lightweight/transport'
+import { RESOURCE_LIMITS, sanitizeFileName } from './chat/lightweight/media'
 import { effectiveViewMode } from '../shared/chat'
 import { checkForUpdates, initUpdater, installUpdate, pendingUpdateVersion } from './updater'
 import type { AppConfig } from '../shared/types'
@@ -393,6 +395,73 @@ function registerIpc(): void {
   ipcMain.handle('chat:verify', (e, id, sendId) => chatApi(e).verify(knownAccount(id), String(sendId ?? '')))
   ipcMain.handle('chat:older', (e, id) => chatApi(e).loadOlder(knownAccount(id)))
   ipcMain.handle('chat:search', (e, query, limit) => chatApi(e).search(String(query ?? ''), Number(limit) || 50))
+
+  // 生成物预览/下载：只接受不透明 resourceId，由主进程经当前轻量连接只读取回文件。
+  const resourceErrorText = (err: unknown): string => {
+    const msg = err instanceof Error ? err.message : String(err)
+    if (msg.includes('RESOURCE_NOT_FOUND')) return '附件已不可用或已过期，请同步历史后重试'
+    if (msg.includes('NOT_CONNECTED') || msg.includes('GATEWAY_CLOSED') || msg.includes('STALE_BINDING')) {
+      return '当前未连接，无法读取文件'
+    }
+    if (msg.includes('RESOURCE_TOO_LARGE') || msg.includes('GATEWAY_RESPONSE_TOO_LARGE')) return '文件过大，无法读取'
+    if (msg.includes('RESOURCE_HTTP_404') || msg.includes('RESOURCE_HTTP_410')) return '文件不存在或已失效'
+    if (msg.includes('RESOURCE_URL_NOT_ALLOWED') || msg.includes('RESOURCE_URL_INVALID')) return '文件地址不在允许范围'
+    if (msg.includes('RESOURCE_UNSUPPORTED')) return '当前通道不支持读取文件'
+    if (msg.includes('UNKNOWN_ACCOUNT')) return '账号不存在'
+    return '读取文件失败'
+  }
+  const knownResourceId = (v: unknown): string => {
+    const id = String(v ?? '')
+    if (!/^[A-Za-z0-9_-]{6,120}$/.test(id)) throw new Error('RESOURCE_NOT_FOUND')
+    return id
+  }
+  ipcMain.handle('chat:resourceText', async (e, id, resourceId) => {
+    try {
+      const manager = chatApi(e)
+      const r = await manager.readResource(knownAccount(id), knownResourceId(resourceId), {
+        maxBytes: RESOURCE_LIMITS.textPreviewBytes
+      })
+      const mime = (r.mime ?? '').toLowerCase()
+      const textual = /^text\/|json|xml|yaml|javascript|typescript|x-sh|x-python/.test(mime)
+      if (!textual) return { ok: false, error: '该文件不支持文本预览，请下载查看' }
+      if (r.bytes.includes(0)) return { ok: false, error: '该文件不是文本文件' }
+      const text = new TextDecoder().decode(r.bytes)
+      return { ok: true, text, mime: r.mime, size: r.size, name: r.name }
+    } catch (err) {
+      return { ok: false, error: resourceErrorText(err) }
+    }
+  })
+  ipcMain.handle('chat:resourceData', async (e, id, resourceId) => {
+    try {
+      const manager = chatApi(e)
+      const r = await manager.readResource(knownAccount(id), knownResourceId(resourceId), {
+        maxBytes: RESOURCE_LIMITS.imageBytes
+      })
+      const mime = (r.mime ?? '').toLowerCase()
+      if (!mime.startsWith('image/')) return { ok: false, error: '该文件不支持图片预览' }
+      const dataUrl = `data:${r.mime};base64,${Buffer.from(r.bytes).toString('base64')}`
+      return { ok: true, dataUrl, mime: r.mime, size: r.size, name: r.name }
+    } catch (err) {
+      return { ok: false, error: resourceErrorText(err) }
+    }
+  })
+  ipcMain.handle('chat:saveResource', async (e, id, resourceId) => {
+    try {
+      const manager = chatApi(e)
+      const r = await manager.readResource(knownAccount(id), knownResourceId(resourceId), {
+        maxBytes: RESOURCE_LIMITS.fileBytes
+      })
+      const fileName = sanitizeFileName(r.name, r.mime)
+      const parent = BrowserWindow.fromWebContents(e.sender) ?? win ?? undefined
+      const options = { title: '保存文件', defaultPath: join(app.getPath('downloads'), fileName) }
+      const picked = parent ? await dialog.showSaveDialog(parent, options) : await dialog.showSaveDialog(options)
+      if (picked.canceled || !picked.filePath) return { ok: true, canceled: true }
+      await writeFile(picked.filePath, r.bytes)
+      return { ok: true, canceled: false, path: picked.filePath, size: r.bytes.length }
+    } catch (err) {
+      return { ok: false, error: resourceErrorText(err) }
+    }
+  })
   ipcMain.handle('clipboard:writeText', (e, text: unknown) => {
     if (e.sender !== win?.webContents) throw new Error('FORBIDDEN')
     clipboard.writeText(String(text ?? ''))

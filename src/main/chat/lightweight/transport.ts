@@ -5,6 +5,17 @@ import { dirname, join } from 'node:path'
 import type { Binding, ChatEvent, ChatTransport, History, HistoryQuery, Message, Payload, Send, Work } from '../model.ts'
 import type { AttachmentInfo, PendingAttachmentInput } from '../../../shared/chat.ts'
 import { GatewayClient, type GatewayFetch, type HttpRequestInit, type HttpResult } from './gateway.ts'
+import {
+  attachmentsFrom,
+  encodeDaemonPath,
+  extractPresentation,
+  inferMimeFromName,
+  isTrustedMediaHost,
+  resolveMime,
+  sanitizeFileName,
+  RESOURCE_LIMITS,
+  type ResourceRef
+} from './media.ts'
 
 const logClean = (kind: string, extra?: Record<string, unknown>): void => {
   if (process.env.MUSE_PANEL_CHAT_LOG) console.log(`[lightweight] ${kind}${extra ? ' ' + JSON.stringify(extra).slice(0, 200) : ''}`)
@@ -39,119 +50,16 @@ function parseJson(text: string): Record<string, unknown> | null {
   }
 }
 
-function parseAttachmentOptions(o: Record<string, unknown>): AttachmentInfo['options'] {
-  const keys = ['options', 'choices', 'buttons', 'actions', 'suggestions', 'items']
-  for (const key of keys) {
-    const arr = o[key]
-    if (!Array.isArray(arr)) continue
-    const out: Array<{ label: string; description?: string }> = []
-    const seen = new Set<string>()
-    for (const raw of arr) {
-      if (typeof raw === 'string') {
-        const label = raw.trim().slice(0, 120)
-        if (label && !seen.has(label)) { seen.add(label); out.push({ label }) }
-      } else {
-        const item = obj(raw)
-        if (!item) continue
-        const label = (str(item.label) ?? str(item.title) ?? str(item.text) ?? str(item.name) ?? str(item.button_label) ?? str(item.value) ?? str(item.caption))?.slice(0, 160)
-        if (!label || seen.has(label)) continue
-        seen.add(label)
-        const description = (str(item.description) ?? str(item.subtitle) ?? str(item.summary))?.slice(0, 240)
-        out.push({ label, ...(description ? { description } : {}) })
-      }
-      if (out.length >= 8) break
-    }
-    if (out.length) return out
-  }
-  return undefined
-}
-
-function rawField(v: unknown): string | undefined {
-  return typeof v === 'string' && v.trim() ? v.replace(/\r\n/g, '\n') : undefined
-}
-
-function normalizeAttachment(raw: unknown, fallbackType?: string): AttachmentInfo | null {
-  const o = obj(raw)
-  if (!o) return null
-  const rawType =
-    str(o.type) ?? str(o.kind) ?? str(o.content_type) ?? str(o.contentType) ?? str(o.mime_type) ?? str(o.mimeType) ?? fallbackType
-  const mime = str(o.mime_type) ?? str(o.mimeType) ?? str(o.content_type) ?? str(o.contentType) ?? str(o.mime)
-  const t = (rawType ?? '').toLowerCase()
-  const m = (mime ?? '').toLowerCase()
-  let kind: AttachmentInfo['kind'] = 'card'
-  if (t.includes('markdown') || m === 'text/markdown' || m === 'text/x-markdown') kind = 'markdown'
-  else if (m.startsWith('image/') || t.includes('image') || t === 'photo' || t === 'picture') kind = 'image'
-  else if (
-    m.startsWith('audio/') || m.startsWith('video/') || m === 'application/pdf' ||
-    t.includes('file') || t.includes('pdf') || t.includes('document') || t.includes('audio') || t.includes('video') || t.includes('archive')
-  ) kind = 'file'
-  else if (t.includes('card') || t.includes('presentation') || t.includes('widget') || t.includes('artifact') || t.includes('link')) kind = 'card'
-  else if (!rawType && !mime && !str(o.title) && !str(o.name)) return null
-  const options = parseAttachmentOptions(o)
-  const mdText =
-    kind === 'markdown'
-      ? rawField(o.text) ?? rawField(o.markdown) ?? rawField(o.content) ?? rawField(o.body) ?? rawField(o.data)
-      : undefined
-  const title =
-    str(o.title) ?? str(o.name) ?? str(o.filename) ?? str(o.file_name) ?? str(o.label) ?? str(o.alt) ??
-    str(o.caption) ?? str(o.description) ??
-    (kind === 'image' ? '图片' : kind === 'markdown' ? 'Markdown' : kind === 'file' ? '文件' : options?.length ? '请选择' : '互动卡片')
-  const url = str(o.url) ?? str(o.preview_url) ?? str(o.previewUrl) ?? str(o.thumbnail_url) ?? str(o.thumbnailUrl) ?? str(o.download_url)
-  let host: string | undefined
-  if (url) {
-    try {
-      host = new URL(url).host
-    } catch {}
-  }
-  const sizeBytes = num(o.size_bytes) ?? num(o.sizeBytes) ?? num(o.size)
-  return {
-    kind,
-    title,
-    ...(mime ? { mime } : {}),
-    ...(sizeBytes != null ? { sizeBytes } : {}),
-    ...(host ? { host } : {}),
-    ...(mdText ? { text: mdText } : {}),
-    ...(options?.length ? { options } : {})
-  }
-}
-
-function attachmentsFrom(records: Array<Record<string, unknown> | undefined>, fallbackType?: string): AttachmentInfo[] {
-  const out: AttachmentInfo[] = []
-  const seen = new Set<string>()
-  const add = (raw: unknown, fb?: string): void => {
-    const a = normalizeAttachment(raw, fb)
-    if (!a) return
-    const key = `${a.kind}|${a.title}|${a.mime ?? ''}`
-    if (seen.has(key)) return
+function mergeAttachmentList(existing: AttachmentInfo[] | undefined, list: AttachmentInfo[], limit = 8): AttachmentInfo[] {
+  const out = [...(existing ?? [])]
+  const seen = new Set(out.map((a) => `${a.kind}|${a.title}|${a.mime ?? ''}|${a.resourceId ?? ''}`))
+  for (const a of list) {
+    const key = `${a.kind}|${a.title}|${a.mime ?? ''}|${a.resourceId ?? ''}`
+    if (seen.has(key)) continue
     seen.add(key)
     out.push(a)
   }
-  for (const r of records) {
-    if (!r) continue
-    for (const key of ['resources', 'presentations', 'attachments', 'widgets']) {
-      const arr = r[key]
-      if (Array.isArray(arr)) for (const item of arr) add(item, fallbackType)
-    }
-  }
-  return out.slice(0, 8)
-}
-
-function presentationAttachments(payload: Record<string, unknown>): AttachmentInfo[] {
-  const data = obj(payload.data) ?? obj(payload.presentation)
-  const fb = str(payload.kind) ?? str(payload.type)
-  if (data) {
-    const nested = attachmentsFrom([data], fb)
-    if (nested.length) return nested
-    const one = normalizeAttachment(data, fb)
-    return one ? [one] : []
-  }
-  if (fb && !['start_call', 'end_call'].includes(fb)) {
-    const nested = attachmentsFrom([payload], fb)
-    if (nested.length) return nested
-    const one = normalizeAttachment(payload, fb)
-    return one ? [one] : []
-  }
-  return []
+  return out.slice(0, limit)
 }
 
 /** #6：各缓存条数/字节硬上限，达到后按最旧可用项淘汰。 */
@@ -256,6 +164,8 @@ interface State {
   pending: Map<string, PendingSend>
   verified: Map<string, string>
   approvals: Map<string, string>
+  /** 生成物资源引用（resourceId → 内部路径/URL，不含文件内容） */
+  resources: Map<string, ResourceRef>
   activeTools: Map<string, { turnId: string; kind: 'tool' | 'subtask' }>
   turnEnded: Set<string>
   deviceId: string
@@ -287,6 +197,12 @@ export interface LightweightChatTransportOptions {
   deviceIdFactory?: (accountId: string) => Promise<string> | string
   /** 测试用设备标识存储路径（省略时使用 Electron userData） */
   deviceStorePath?: string
+  /** 测试可注入：按 http(s) 地址取回资源字节（仅可信媒体域；默认走 Electron 登录分区 fetch） */
+  fetchResourceUrl?: (
+    accountId: string,
+    url: string,
+    maxBytes: number
+  ) => Promise<{ status: number; bytes: Uint8Array; contentType?: string }>
 }
 
 export class LightweightChatTransport implements ChatTransport {
@@ -437,6 +353,7 @@ export class LightweightChatTransport implements ChatTransport {
       pending: new Map(),
       verified: new Map(),
       approvals: new Map(),
+      resources: new Map(),
       activeTools: new Map(),
       turnEnded: new Set(),
       deviceId,
@@ -759,8 +676,11 @@ export class LightweightChatTransport implements ChatTransport {
       case 'delta.presentation':
         {
           const id = str(payload.message_id)
-          const r = id ? st.recs.get(id) : undefined
-          const list = presentationAttachments(payload)
+          const list = this.collectPresentation(st, payload)
+          let r = id ? st.recs.get(id) : undefined
+          if (!r && id && list.length) {
+            r = this.ensureAssistant(st, id, ts, this.roleFor(st, payload, id), this.turnIdFor(st, payload, id))
+          }
           if (r) this.mergeAttachments(st, r, list)
         }
         break
@@ -930,20 +850,43 @@ export class LightweightChatTransport implements ChatTransport {
     this.emit(st, { event: 'send.verified', sendId, messageId })
   }
 
+  private registerRefs(st: State, refs: ResourceRef[]): void {
+    if (!refs.length) return
+    for (const ref of refs) {
+      st.resources.delete(ref.id)
+      st.resources.set(ref.id, ref)
+    }
+    while (st.resources.size > RESOURCE_LIMITS.maxResourcesPerAccount) {
+      const first = st.resources.keys().next().value
+      if (first == null) break
+      st.resources.delete(first)
+    }
+  }
+
+  private collectAttachments(
+    st: State,
+    records: Array<Record<string, unknown> | undefined>,
+    fallbackType?: string
+  ): AttachmentInfo[] {
+    const refs: ResourceRef[] = []
+    const list = attachmentsFrom(records, fallbackType, refs)
+    this.registerRefs(st, refs)
+    return list
+  }
+
+  private collectPresentation(st: State, payload: Record<string, unknown>): AttachmentInfo[] {
+    const extracted = extractPresentation(payload)
+    this.registerRefs(st, extracted.refs)
+    return extracted.attachments
+  }
+
   private mergeAttachments(st: State, rec: Rec, list: AttachmentInfo[], emitEvent = true): void {
     if (!list.length) return
     const existing = rec.attachments ?? []
-    const seen = new Set(existing.map((a) => `${a.kind}|${a.title}|${a.mime ?? ''}`))
-    const merged = [...existing]
-    for (const a of list) {
-      const key = `${a.kind}|${a.title}|${a.mime ?? ''}`
-      if (seen.has(key)) continue
-      seen.add(key)
-      merged.push(a)
-    }
+    const merged = mergeAttachmentList(existing, list)
     rec.hasAttachment = true
     if (merged.length === existing.length) return
-    rec.attachments = merged.slice(0, 8)
+    rec.attachments = merged
     rec.revision++
     rec.version = this.nextClock(st)
     if (emitEvent) {
@@ -1033,7 +976,7 @@ export class LightweightChatTransport implements ChatTransport {
       (Array.isArray(payload.resources) && payload.resources.length > 0) ||
       (Array.isArray(payload.presentations) && payload.presentations.length > 0)
     const explicit = this.findTrackByExplicit(st, payload, raw, text)
-    const attachments = attachmentsFrom([payload, raw])
+    const attachments = this.collectAttachments(st, [payload, raw])
     this.upsertUser(st, messageId, text, at, num(payload.seq), hasAtt || attachments.length > 0 || undefined, explicit, payload, attachments)
   }
 
@@ -1150,7 +1093,7 @@ export class LightweightChatTransport implements ChatTransport {
     const text = cleanText(payload.display_text ?? payload.content)
     const at = num(payload.occurred_at_ms) ?? num(payload.display_text_updated_at_ms) ?? ts
     const ready = payload.display_text_ready !== false
-    const attachments = attachmentsFrom([payload])
+    const attachments = this.collectAttachments(st, [payload])
     const hasAtt = attachments.length > 0
     const role = this.roleFor(st, payload, messageId)
     const turnId = this.turnIdFor(st, payload, messageId)
@@ -1213,7 +1156,7 @@ export class LightweightChatTransport implements ChatTransport {
     const role = this.roleFor(st, payload, messageId)
     const turnId = this.turnIdFor(st, payload, messageId)
     const parentId = str(payload.parent_message_id) ?? str(payload.parentMessageId)
-    const attachments = attachmentsFrom([payload])
+    const attachments = this.collectAttachments(st, [payload])
     const rec = this.ensureAssistant(
       st, messageId, at, role, turnId, attachments.length ? true : undefined, parentId, attachments
     )
@@ -1241,7 +1184,7 @@ export class LightweightChatTransport implements ChatTransport {
     const role = this.roleFor(st, payload, messageId)
     const turnId = this.turnIdFor(st, payload, messageId)
     const rec = this.ensureAssistant(st, messageId, ts, role, turnId)
-    const attachments = attachmentsFrom([payload])
+    const attachments = this.collectAttachments(st, [payload])
     if (attachments.length) this.mergeAttachments(st, rec, attachments)
     const finalText = extractTranscriptText(payload, messageId)
     if (finalText != null && finalText !== rec.text) {
@@ -1376,7 +1319,7 @@ export class LightweightChatTransport implements ChatTransport {
               ? 'subtask'
               : 'assistant'
         const at = num(ev.occurred_at_ms) ?? num(payload.occurred_at_ms) ?? num(ev.display_text_updated_at_ms) ?? num(payload.display_text_updated_at_ms) ?? Date.now()
-        const attachments = attachmentsFrom([ev, payload])
+        const attachments = this.collectAttachments(st, [ev, payload])
         const hasAtt = attachments.length > 0
         const readyFlag = ev.display_text_ready ?? payload.display_text_ready
         const ended = role === 'user' ? true : readyFlag !== false
@@ -1406,7 +1349,31 @@ export class LightweightChatTransport implements ChatTransport {
         this.trimSeq(st)
       } else if (name === 'delta.presentation') {
         const prev = byId.get(messageId)
-        if (prev) prev.hasAttachment = true
+        const list = this.collectPresentation(st, payload)
+        if (prev) {
+          prev.hasAttachment = true
+          if (list.length) prev.attachments = mergeAttachmentList(prev.attachments, list)
+        } else if (list.length) {
+          const at =
+            num(ev.occurred_at_ms) ??
+            num(payload.occurred_at_ms) ??
+            num(ev.display_text_updated_at_ms) ??
+            num(payload.display_text_updated_at_ms) ??
+            Date.now()
+          byId.set(messageId, {
+            messageId,
+            role: 'assistant',
+            text: cleanText(ev.display_text ?? payload.display_text),
+            seq,
+            at,
+            hasAttachment: true,
+            attachments: list,
+            ended: true,
+            turnId: str(ev.reply_to_message_id) ?? str(payload.reply_to_message_id) ?? messageId
+          })
+          st.seqByMessage.set(messageId, seq)
+          this.trimSeq(st)
+        }
       }
     }
     const rows = [...byId.values()].sort((a, b) => a.seq - b.seq)
@@ -1608,6 +1575,99 @@ export class LightweightChatTransport implements ChatTransport {
     }
   }
 
+  private async fetchUrlResource(
+    accountId: string,
+    url: string,
+    maxBytes: number
+  ): Promise<{ status: number; bytes: Uint8Array; contentType?: string }> {
+    if (this.opts.fetchResourceUrl) return this.opts.fetchResourceUrl(accountId, url, maxBytes)
+    let u: URL
+    try {
+      u = new URL(url)
+    } catch {
+      throw new Error('RESOURCE_URL_INVALID')
+    }
+    if (u.protocol !== 'https:' || !isTrustedMediaHost(u.hostname)) throw new Error('RESOURCE_URL_NOT_ALLOWED')
+    const ses = (await electronSession()).fromPartition(`persist:muse-${accountId}`)
+    let res: Response
+    try {
+      res = await ses.fetch(u.toString(), {
+        method: 'GET',
+        headers: { Origin: 'https://muse.ai', Referer: 'https://muse.ai/' },
+        cache: 'no-store',
+        signal: AbortSignal.timeout(20_000)
+      })
+    } catch {
+      throw new Error('RESOURCE_FETCH_FAILED')
+    }
+    if (res.status < 200 || res.status >= 300) throw new Error(`RESOURCE_HTTP_${res.status}`)
+    const len = Number(res.headers.get('content-length') ?? 0)
+    if (Number.isFinite(len) && len > maxBytes) throw new Error('RESOURCE_TOO_LARGE')
+    const bytes = new Uint8Array(await res.arrayBuffer())
+    if (bytes.length > maxBytes) throw new Error('RESOURCE_TOO_LARGE')
+    const ct = res.headers.get('content-type')
+    return { status: res.status, bytes, ...(ct ? { contentType: ct } : {}) }
+  }
+
+  /**
+   * 读取生成物文件（只读）：按 resourceId 从当前连接取回字节。
+   * 优先走网关 GET /fs/raw/<workspace 相对路径>；失败时回退可信域 http 地址；再回退内联 data。
+   */
+  async fetchResource(
+    binding: Binding,
+    resourceId: string,
+    opts: { maxBytes?: number } = {}
+  ): Promise<{ bytes: Uint8Array; mime: string; name: string; size: number }> {
+    const st = this.channel(binding)
+    const client = st.client
+    if (!client || !st.connected) throw new Error('NOT_CONNECTED')
+    const ref = st.resources.get(resourceId)
+    if (!ref) throw new Error('RESOURCE_NOT_FOUND')
+    const isImage = (ref.mime ?? inferMimeFromName(ref.rel ?? ref.name) ?? '').toLowerCase().startsWith('image/')
+    const hardMax = isImage ? RESOURCE_LIMITS.imageBytes : RESOURCE_LIMITS.fileBytes
+    const maxBytes = Math.min(opts.maxBytes && opts.maxBytes > 0 ? opts.maxBytes : hardMax, hardMax)
+    const name = sanitizeFileName(ref.name ?? (ref.rel ? ref.rel.split('/').pop() : undefined), ref.mime)
+    const finish = (bytes: Uint8Array, headerMime?: string): { bytes: Uint8Array; mime: string; name: string; size: number } => {
+      if (bytes.length > maxBytes) throw new Error('RESOURCE_TOO_LARGE')
+      const mime = resolveMime({ header: headerMime, hint: ref.mime, name: ref.rel ?? name, bytes })
+      return { bytes, mime, name, size: bytes.length }
+    }
+    if (ref.kind === 'data' && ref.dataBase64) {
+      const bytes = Uint8Array.from(atob(ref.dataBase64), (c) => c.charCodeAt(0))
+      return finish(bytes, ref.mime)
+    }
+    let lastErr: unknown
+    if (ref.rel) {
+      try {
+        const res = await client.http({
+          verb: 'GET',
+          path: `/fs/raw/${encodeDaemonPath(ref.rel)}`,
+          timeoutMs: 20_000,
+          maxBytes
+        })
+        if (res.status >= 200 && res.status < 300) {
+          const header = res.headers.find(([k]) => k.toLowerCase() === 'content-type')?.[1]
+          const bytes = res.bytes ?? new TextEncoder().encode(res.text ?? '')
+          return finish(bytes, header)
+        }
+        lastErr = new Error(`RESOURCE_HTTP_${res.status}`)
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e)
+        if (msg === 'GATEWAY_RESPONSE_TOO_LARGE') throw new Error('RESOURCE_TOO_LARGE')
+        lastErr = new Error(msg)
+      }
+    }
+    if (ref.url) {
+      try {
+        const r = await this.fetchUrlResource(st.accountId, ref.url, maxBytes)
+        return finish(r.bytes, r.contentType)
+      } catch (e) {
+        lastErr = e instanceof Error ? e : new Error(String(e))
+      }
+    }
+    throw lastErr instanceof Error ? lastErr : new Error('RESOURCE_UNAVAILABLE')
+  }
+
   async cancel(binding: Binding): Promise<boolean> {
     const st = this.channel(binding)
     const client = st.client
@@ -1704,8 +1764,10 @@ export class LightweightChatTransport implements ChatTransport {
     let listeners = 0
     let timers = 0
     let subBufChars = 0
+    let resources = 0
     for (const st of this.states.values()) {
       recs += st.recs.size
+      resources += st.resources.size
       seq += st.seqByMessage.size
       pending += st.pending.size
       verified += st.verified.size
@@ -1738,6 +1800,7 @@ export class LightweightChatTransport implements ChatTransport {
       verified,
       activeTools,
       approvals,
+      resources,
       subBufChars
     }
   }

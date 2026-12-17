@@ -47,6 +47,10 @@ export type AttachmentInfo = {
   text?: string
   /** 交互卡片中的可点击选项（轻量列点击后按选项文字发送） */
   options?: AttachmentOption[]
+  /** 生成物资源的不透明引用（主进程用它通过网关取回文件，不暴露远端路径） */
+  resourceId?: string
+  /** 服务端标记文件已缺失（无法预览/下载） */
+  missing?: boolean
 }
 
 export type Message = {

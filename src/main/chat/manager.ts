@@ -576,6 +576,18 @@ export class ChatManager {
     })
   }
 
+  /** 读取生成物资源文件（只读）：主进程用当前会话连接从网关取回字节。 */
+  async readResource(
+    accountId: string,
+    resourceId: string,
+    opts: { maxBytes?: number } = {}
+  ): Promise<{ bytes: Uint8Array; mime: string; name: string; size: number }> {
+    const entry = this.entries.get(accountId)
+    if (!entry || entry.disposed || !entry.session) throw new Error('NOT_CONNECTED')
+    if (!entry.transport.fetchResource) throw new Error('RESOURCE_UNSUPPORTED')
+    return entry.transport.fetchResource(entry.session.binding, resourceId, opts)
+  }
+
   remove(accountId: string): void {
     const entry = this.entries.get(accountId)
     if (!entry) return

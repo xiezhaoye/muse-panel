@@ -1,0 +1,106 @@
+// 生成物资源路径/文件名/MIME 纯函数测试（不联网、不读写真实文件）
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {
+  normalizeDaemonPath,
+  encodeDaemonPath,
+  sanitizeFileName,
+  resolveMime,
+  detectMimeFromBytes,
+  extractPresentation,
+  RESOURCE_LIMITS
+} from '../src/main/chat/lightweight/media.ts'
+
+test('normalizeDaemonPath：支持 sandbox/fs/raw/media/raw/home/hatch 与可信域 URL，只允许 workspace', () => {
+  assert.equal(normalizeDaemonPath('sandbox://workspace/a/b.md'), 'workspace/a/b.md')
+  assert.equal(normalizeDaemonPath('sandbox://workspace/a/b.md?x=1#y'), 'workspace/a/b.md')
+  assert.equal(normalizeDaemonPath('/fs/raw/workspace/pic.png'), 'workspace/pic.png')
+  assert.equal(normalizeDaemonPath('/home/hatch/workspace/img.webp'), 'workspace/img.webp')
+  assert.equal(normalizeDaemonPath('/workspace/rel.txt'), 'workspace/rel.txt')
+  assert.equal(
+    normalizeDaemonPath('https://e3a1decc-2713-4555-8654-71745d57b564.metaaivm.com/media/raw/workspace/rain.png?media_grant=x'),
+    'workspace/rain.png'
+  )
+  // 拒绝越界、不可信域、编码穿越、控制字符
+  assert.equal(normalizeDaemonPath('sandbox://workspace/../etc/passwd'), null)
+  assert.equal(normalizeDaemonPath('/fs/raw/etc/passwd'), null)
+  assert.equal(normalizeDaemonPath('/home/hatch/secret'), null)
+  assert.equal(normalizeDaemonPath('https://evil.example.com/media/raw/workspace/x.png'), null)
+  assert.equal(normalizeDaemonPath('sandbox://workspace/%2e%2e/%2e%2e/etc/passwd'), null)
+  assert.equal(normalizeDaemonPath('sandbox://workspace/a\nb'), null)
+  assert.equal(normalizeDaemonPath('sandbox://workspace'), null)
+  assert.equal(normalizeDaemonPath(null), null)
+  assert.equal(encodeDaemonPath('workspace/a b/c#d.md'), 'workspace/a%20b/c%23d.md')
+})
+
+test('sanitizeFileName：去路径/控制字符、限长、按 MIME 补扩展名', () => {
+  assert.equal(sanitizeFileName('报告.pdf', 'application/pdf'), '报告.pdf')
+  assert.equal(sanitizeFileName('../../etc/passwd', 'text/plain'), 'passwd.txt')
+  assert.equal(sanitizeFileName('a/b:c*d?.png', 'image/png'), 'b_c_d_.png')
+  assert.equal(sanitizeFileName('无扩展名', 'text/markdown'), '无扩展名.md')
+  assert.equal(sanitizeFileName('', 'image/png'), 'download.png')
+  assert.equal(sanitizeFileName('x'.repeat(200) + '.md', 'text/markdown').length <= 120, true)
+})
+
+test('resolveMime/detectMimeFromBytes：优先响应头与提示，其次魔数/扩展名', () => {
+  const png = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a])
+  const pdf = Uint8Array.from([0x25, 0x50, 0x44, 0x46, 0x2d])
+  assert.equal(detectMimeFromBytes(png), 'image/png')
+  assert.equal(detectMimeFromBytes(pdf), 'application/pdf')
+  assert.equal(detectMimeFromBytes(new TextEncoder().encode('# hi'), 'a.md'), 'text/markdown')
+  assert.equal(resolveMime({ header: 'image/webp; charset=x', hint: 'image/png', bytes: png }), 'image/webp')
+  assert.equal(resolveMime({ header: 'application/octet-stream', hint: 'image/png', bytes: png }), 'image/png')
+  assert.equal(resolveMime({ bytes: pdf, name: 'a.bin' }), 'application/pdf')
+  assert.equal(resolveMime({ name: 'a.md', bytes: new TextEncoder().encode('# x') }), 'text/markdown')
+})
+
+test('extractPresentation：真实 file 卡片提取可下载资源，citation/card 不生成资源引用', () => {
+  const filePayload = {
+    message_id: 'm1',
+    data: {
+      file: {
+        label: '汇总.md',
+        mime: 'text/markdown',
+        path: 'sandbox://workspace/proactivity/sum.md',
+        byte_len: 123,
+        variants: { original: 'https://vm.metaaivm.com/media/raw/workspace/proactivity/sum.md' }
+      }
+    }
+  }
+  const a = extractPresentation(filePayload)
+  assert.equal(a.attachments.length, 1)
+  assert.equal(a.attachments[0].kind, 'markdown')
+  assert.equal(a.attachments[0].sizeBytes, 123)
+  assert.equal(a.refs.length, 1)
+  assert.equal(a.refs[0].rel, 'workspace/proactivity/sum.md')
+  assert.equal(a.refs[0].url, 'https://vm.metaaivm.com/media/raw/workspace/proactivity/sum.md')
+
+  const citation = extractPresentation({
+    message_id: 'm2',
+    data: { kind: 'citation', label: '新闻', uri: 'https://news.example.com/a' }
+  })
+  assert.equal(citation.attachments[0].kind, 'card')
+  assert.equal(citation.attachments[0].resourceId, undefined)
+  assert.equal(citation.refs.length, 0)
+
+  // 内联 data URL 且不超过图片上限
+  const b64 = Buffer.from([0x89, 0x50, 0x4e, 0x47]).toString('base64')
+  const inline = extractPresentation({
+    message_id: 'm3',
+    kind: 'image',
+    data: { title: '小图', mime: 'image/png', url: `data:image/png;base64,${b64}` }
+  })
+  assert.equal(inline.attachments[0].kind, 'image')
+  assert.ok(inline.attachments[0].resourceId)
+  assert.equal(inline.refs[0].kind, 'data')
+  assert.equal(inline.refs[0].dataBase64, b64)
+
+  // 超过上限的内联数据不生成引用
+  const huge = 'A'.repeat(Math.ceil(((RESOURCE_LIMITS.imageBytes + 1024) * 4) / 3))
+  const over = extractPresentation({
+    message_id: 'm4',
+    kind: 'image',
+    data: { title: '大图', mime: 'image/png', url: `data:image/png;base64,${huge}` }
+  })
+  assert.equal(over.attachments[0].resourceId, undefined)
+})
