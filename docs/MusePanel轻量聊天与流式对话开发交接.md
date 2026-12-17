@@ -21,6 +21,7 @@
 - [x] **P0-B 单列轻量聊天接入（可关闭）**：配置 `account.viewMode` + `rules.lightChat = { enabled, channel: 'none' | 'lightweight' | 'simulated' }`（旧配置/旧 `simulate` 字段迁移，旧账号/分组/排序/休眠/固定/额度保持）；主进程 `ChatManager`（账号串行、代次、历史核对、进行中保留/空闲暂停、清理、脱敏日志）；受限 IPC（snapshot/subscribe/send/sync/verify/older/search）；`ChatColumn`（流式、终态、工具/审批/子任务独立显示、归属未确定标记、本地发送状态与核对/重发、草稿按账号隔离、上翻不跟随 + 新消息计数、模拟演练横幅）；`usePages` 不把聊天列交给网页挂载调度；切组/空闲释放连接，恢复时重新绑定并核对历史。
 - [x] **P1**：向上按需加载历史（每页 30、去重、保持位置）；分组提醒（未读、等待审批、进行中，仅依据快照、不含正文）；组右键整组切换（带草稿/上传/生成中/待审批/未确认发送的账号默认跳过并逐条说明原因）；8 账号 2 组切组 20 次零账号网页回归（`tests/chat8.cjs`）。
 - [x] **P2**：侧栏「状态总览」（按分组列出方式、聊天/网页状态、等待审批、未读、投递未知、额度与更新时间，可跳转）；侧栏「跨组搜索」（主进程搜索已连接列的实时窗口 + 向上翻页缓存，高亮片段，点击跳转，不为搜索加载网页）；附件/卡片提示（`hasAttachment` 只提示不渲染）。
+- [x] **P1 体验补齐与聊天界面改版（2026-12-17，`8e28ccc`）**：聊天列借鉴原网页风格（暖白底、圆角气泡、时间分隔、代码块/行内格式、胶囊输入框 + 圆形发送/停止按钮）；停止生成（`chat.cancel` + `/chat/cancel`）；`/api/ping` 心跳保活；审批列顶提示条/打开完整网页与后台通知去重（不含正文）；草稿 localStorage 持久化（不写 config.json）；`node_id` 按账号持久化（userData `lightweight-devices.json` 0600）；附件/卡片元数据轻量卡片（点击去完整网页）。M4 验证：`node --test` 54/54，`tests/p1.cjs`、`chat.cjs`、`chat8.cjs`、`p2.cjs` 全部 PASS。
 - [x] **真实轻量通道（逆向私有网关）**：`src/main/chat/lightweight/`（`proto.ts`/`noise.ts`/`gateway.ts`/`transport.ts`）；`/api/session` + `/api/hatch/token` 取凭据 → `wss://hatch.metaaivm.com/v1/noise` Noise_XX_25519_AESGCM_SHA256 握手（standard 路径）→ protobuf 帧 + HTTP-over-Noise；`chat.history` / `chat.subscribe`（NDJSON 记录）/ `chat.stream`（返回 `message_id`，事件 `message.user`、`delta.message_start/text_append/message_done`、`delta.tool_start/done`、`approvals.snapshot`）；断线重连 + 重取历史；VM 休眠时 `vm/wake` 重试；发送 25s 无确认标「投递未知」，绝不自动重发。默认 `channel = lightweight`。
 - [x] **真实账号验证（Bob / `amv943pa1`，用户授权）**：轻量通道下完成历史读回（27 条）、真实发送 → `send.verified`（用户消息 ID）→ 订阅流式 `收到` → `delta.message_done` → 「本轮回复结束」；暂停重绑（epoch 2）读回一致，`LIGHTWEIGHT REAL PASS`。详见逆向记录。
 - [x] **测试与回归**：`npm run typecheck`、`npm run build`、`node --test` 40/40（`pagePolicy`/`chatSession`/`chatConfig`/`chatManager`/`lightweightProto`）、`electron tests/pages.cjs`、`tests/chat.cjs`、`tests/chat8.cjs`、`tests/p2.cjs` 全 PASS（本地隔离数据目录与假页面；不触正式配置）。
@@ -36,13 +37,14 @@
   - **M1 初步对照（仅参考，不再作为验收机器）**：旧版 4 真实网页 1421.4 MiB；新版 4 列真实轻量 340.6 MiB（降低 76.0%）；3 轻量 + 1 真实网页 744.6 MiB；8 账号两组（7 在线 + Admin 失效）562.9 MiB；E 组恢复/重连后约 444 MiB 未回落初始 338 MiB。
   - **M4 真实 A–E 对照（Mac mini M4 16GB，正式配置备份已恢复校验，`5d8b2a8`）**：旧版 `17f0162` 4 真实网页 **1310.9 MiB**；新版 4 列真实轻量 **218.5 MiB（降低 83.3%）**；3 轻量 + 1 真实网页 **498.4 MiB**；8 账号两组切组（7 在线 + Emma 失效）**358.5 MiB**、切组延迟中位数 51ms；E 组最小化/恢复/断网重连/关闭回退均可用，恢复/重连后回落到 ~217 MiB，关闭后 4 真实网页 1334.5 MiB。每组 3 次，缩短为 settle 12s + 采样 15s（非 60s+5min），未做 30 分钟/2 小时长测，详见[记录](./MusePanel真实只读与内存基线记录.md#7-m4-真实内存对照-ae2026-12-17)。
 - [ ] **真实异常与稳定性**：真实断网/重连（含重连后历史核对不重不漏）、VM 冷唤醒体验与耗时（连接中/预热提示）、登录过期/401 处理与重新登录引导、半条回复后重启、多设备同时发消息的归属与时间线。
-- [ ] **停止生成**：UI 增加停止按钮并接 `chat.cancel`；`connection.ping` 心跳/保活策略（当前只在失败/关闭时重连）。
-- [ ] **审批与通知增强**：`approvals.snapshot` 已有基础接入（active 工作项显示「等待审批」），需在列头/分组更醒目提示并可一键打开完整网页；应用后台通知去重（注意不展示正文）。
-- [ ] **附件/卡片预览**：从 `delta.presentation`、`resources`、`presentations` 提取元数据做轻量预览（图片/文件卡片）或明确降级提示（当前只提示「含附件或卡片」）。
+- [x] **停止生成**：聊天列圆形停止按钮接 `chat.cancel`（`8e28ccc`）；连接期间 `/api/ping` 心跳保活，断开/关闭自动清理。
+- [x] **审批与通知增强**：`approvals.snapshot` 接入列顶审批条与可点击「打开完整网页」，后台通知按账号+工作项去重且不展示正文（`8e28ccc`）。
+- [x] **附件/卡片预览**：从 `delta.presentation`、`resources`、`presentations` 提取元数据，轻量卡片展示（图片/文件/卡片）并可点击打开完整网页；无法解析时保留降级提示（`8e28ccc`）。
 - [ ] **旁聊 / 多会话**：`session_id` 支持（当前只用主会话 `main`）；搜索覆盖更长历史/向上翻页缓存以外的范围说明或实现。
+- [ ] **首次身份绑定确认 UI**：评审建议首次绑定由用户确认稳定账号/会话标识；目前以首次成功绑定为基线，尚无独立确认界面。
 - [ ] **未读接入服务端**：`chat.mark_seen` / `chat.unread_count` 接入分组未读（当前未读由快照 + 已读锚点推导）。
-- [ ] **设备标识**：`node_id` 当前每次连接随机 UUID（未做设备注册；需确认是否影响站点设备列表/推送）。
-- [ ] **草稿持久化**：草稿当前只在渲染层内存（重启/重载界面清空）；按需持久化（不写入 config.json）。
+- [x] **设备标识**：`node_id` 按账号持久化到 userData `lightweight-devices.json`（0600），重连/重启复用（`8e28ccc`）；服务端设备注册/推送影响仍待实测。
+- [x] **草稿持久化**：按账号保存到渲染层 localStorage（`muse-panel.chat-drafts.v1`），重载界面/重启保留，不写入 config.json（`8e28ccc`）。
 - [ ] **风险跟踪**：若站点下发 confidential / RV challenge 信封（需 recovery key 证明），当前明确报错 `GATEWAY_RV_CHALLENGE_UNSUPPORTED`；需跟踪站点升级并评估支持或降级方案。
 - [ ] **验收报告与收尾**：四列验收报告（真实环境）、文档与测试记录定稿；**Panel 验收后再由用户决定是否/何时启动 Muse Bridge 改造**（本阶段未动 Bridge）。
 
