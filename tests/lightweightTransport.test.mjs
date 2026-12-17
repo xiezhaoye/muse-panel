@@ -8,6 +8,9 @@ import { LightweightChatTransport, CACHE_LIMITS } from '../src/main/chat/lightwe
 import { MockChatTransport } from '../src/main/chat/mock.ts'
 import { MockGatewayHub, bytesOf, splitBytes, ndjson, httpJson } from './lightweightMockGateway.mjs'
 import { createMemoryIdentityStore } from '../src/main/chat/identityStore.ts'
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms))
 async function waitFor(fn, ms = 1200, step = 5) {
@@ -1003,6 +1006,45 @@ test('大附件：超过 8MB 走 /fs/write 分块上传并以 file_ref 发送（
   assert.equal(streamBody.items[1].data_base64, undefined)
   manager.dispose()
   transport.dispose()
+})
+
+test('主进程文件附件：小文件按 filePath 内联读取，>8MB 文件按块从磁盘读取上传（不整文件 base64 拷贝）', async () => {
+  const { hub, transport, manager } = setup()
+  await manager.setVisible('bob', true)
+  await wait(10)
+  const dir = mkdtempSync(join(tmpdir(), 'muse-att-'))
+  try {
+    const smallPath = join(dir, 'small.txt')
+    writeFileSync(smallPath, 'hello file')
+    const small = await manager.addAttachment('bob', { name: 'small.txt', mime: 'text/plain', size: 0, filePath: smallPath })
+    assert.equal(small.ok, true)
+    const s1 = await manager.send('bob', '小文件')
+    assert.equal(s1.ok, true)
+    const item = hub.streamRequests.at(-1).body.items[1]
+    assert.equal(item.type, 'file')
+    assert.equal(item.data_base64, Buffer.from('hello file').toString('base64'))
+    assert.equal(item.filename, 'small.txt')
+
+    const bigPath = join(dir, 'big.bin')
+    const size = 8 * 1024 * 1024 + 200 * 1024
+    writeFileSync(bigPath, Buffer.alloc(size, 0x62))
+    const added = await manager.addAttachment('bob', { name: 'big.bin', mime: 'application/octet-stream', size: 0, filePath: bigPath })
+    assert.equal(added.ok, true)
+    const beforeWrites = hub.fsWriteRequests.length
+    const s2 = await manager.send('bob', '大文件')
+    assert.equal(s2.ok, true)
+    const writes = hub.fsWriteRequests.slice(beforeWrites)
+    assert.equal(writes.length, Math.ceil(size / (256 * 1024)))
+    assert.equal(hub.streamRequests.at(-1).body.items[1].type, 'file_ref')
+    const stored = hub.uploadedFiles.get(writes[0].body.path)
+    assert.equal(stored.length, size)
+    assert.equal(stored[0], 0x62)
+    assert.equal(stored[stored.length - 1], 0x62)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+    manager.dispose()
+    transport.dispose()
+  }
 })
 
 test('大附件上传失败：标记 failed-before-submit，不调用 /chat/stream', async () => {

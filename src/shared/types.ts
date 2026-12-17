@@ -305,11 +305,55 @@ export function usageIsStale(usage: { updatedAt: number | null }, intervalMin: n
   return now - usage.updatedAt > limit
 }
 
-/** 开发模式的内存面板：一个进程一行 */
+/** 进程内存指标：保留原始 KiB，显示/汇总时先按原始值求和再换算 MiB */
 export interface ProcMetric {
   pid: number
   kind: string
   account?: string
+  /** Electron app.getAppMetrics() workingSetSize，单位 KiB（原始值） */
+  memKB: number
+  /** memKB / 1024，仅供旧字段兼容/预算比较 */
   memMB: number
   cpu: number
+}
+
+/** 当前 App 进程指标快照（设置页每 15 秒刷新一次） */
+export interface MetricsSnapshot {
+  capturedAt: number
+  processes: ProcMetric[]
+  processCount: number
+  totalMemKB: number
+  totalMemMB: number
+  /** 当前窗口里可见的聊天列数 */
+  visibleChatColumns: number
+  /** 已建立会话且在线的聊天列数 */
+  onlineChatColumns: number
+  /** 当前保持订阅流的账号数（含后台在途任务的列） */
+  activeSubscriptions: number
+  /** 已有聊天会话条目的账号数 */
+  trackedAccounts: number
+  /** 聊天快照合并/构建/字节/显示延迟统计（MUSE_PANEL_CHAT_STATS=1 时统计精确字节） */
+  chatPerf?: import('./types').ChatPerfStats
+}
+
+export interface ChatPerfBucket {
+  sec: number
+  events: number
+  builds: number
+  bytes: number
+  displayMs: number | null
+}
+
+export interface ChatPerfStats {
+  totals: { events: number; builds: number; published: number; bytes: number }
+  buckets: ChatPerfBucket[]
+  lastDisplayLatencyMs: number | null
+  maxDisplayLatencyMs: number | null
+}
+
+export interface ChatRuntimeStats {
+  tracked: number
+  visible: number
+  online: number
+  subscribed: number
 }

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import type { AppConfig, ProcMetric } from '../../../shared/types'
+import type { AppConfig, MetricsSnapshot, ProcMetric } from '../../../shared/types'
 
 /** 主进程推来的更新进度（见 src/main/updater.ts） */
 export type UpdateState =
@@ -17,7 +17,9 @@ interface Props {
   onAutoRefreshMin: (n: number) => void
   /** 当前账号数，仅用于「关于」里的一句话 */
   accountCount: number
-  /** 当前 App 进程内存/CPU 快照 */
+  /** 当前 App 进程内存/CPU 快照（含原始 KiB、采集时间与会话计数） */
+  metricsSnapshot?: MetricsSnapshot
+  /** 兼容旧调用：只有进程数组时仍可显示，但缺采集时间/会话计数 */
   metrics?: ProcMetric[]
   accounts?: AppConfig['accounts']
 }
@@ -121,6 +123,7 @@ export function SettingsDialog({
   autoRefreshMin,
   onAutoRefreshMin,
   accountCount,
+  metricsSnapshot,
   metrics = [],
   accounts = {}
 }: Props): React.JSX.Element | null {
@@ -203,31 +206,50 @@ export function SettingsDialog({
             {section === 'general' && (
               <>
                 <div className="set-group">
-                  <Row stacked label="定时刷新额度" desc="聊天账号无网页时由主进程离屏串行读取；手动刷新可立即读取。">
+                  <Row stacked label="定时刷新额度" desc="只刷新当前组可见列且数据已过期时串行读取；最小化/不可见时暂停，手动刷新随时可用。">
                     <Segmented value={autoRefreshMin} choices={REFRESH_CHOICES} onChange={onAutoRefreshMin} />
                   </Row>
                 </div>
                 <div className="set-group">
-                  <Row
-                    label="当前 App 内存占用"
-                    desc={`共 ${metrics.length} 个进程 · 每 15 秒刷新，统计口径与活动监视器不同`}
-                  >
-                    <span className="set-value mem-total">
-                      {metrics.reduce((sum, m) => sum + m.memMB, 0)} MB
-                    </span>
-                  </Row>
-                  {metrics.length === 0 ? (
-                    <Row label="正在统计当前内存占用…" />
-                  ) : (
-                    metrics.map((m) => {
-                      const role = m.account ? accounts[m.account]?.name ?? '账号进程' : PROCESS_LABELS[m.kind] ?? m.kind
-                      return (
-                        <Row key={m.pid} label={role} desc={`PID ${m.pid}${m.cpu ? ` · CPU ${m.cpu}%` : ''}`}>
-                          <span className="set-value">{m.memMB} MB</span>
+                  {(() => {
+                    const procs = metricsSnapshot?.processes ?? metrics
+                    const totalKB =
+                      metricsSnapshot?.totalMemKB ?? procs.reduce((sum, m) => sum + (m.memKB ?? Math.round((m.memMB ?? 0) * 1024)), 0)
+                    const capturedAt = metricsSnapshot?.capturedAt ?? 0
+                    const timeText = capturedAt
+                      ? new Date(capturedAt).toLocaleTimeString('zh-CN', { hour12: false })
+                      : '等待首次采样'
+                    const fmtMiB = (kb: number): string => (kb / 1024).toFixed(1)
+                    return (
+                      <>
+                        <Row
+                          label="当前 App 内存占用"
+                          desc={`进程工作集合计（MiB） · ${procs.length} 个进程 · 更新时间 ${timeText} · 每 15 秒刷新，统计口径与活动监视器不同`}
+                        >
+                          <span className="set-value mem-total">{procs.length ? `${fmtMiB(totalKB)} MiB` : '…'}</span>
                         </Row>
-                      )
-                    })
-                  )}
+                        {metricsSnapshot && (
+                          <Row
+                            label="当前聊天列与订阅"
+                            desc={`可见列 ${metricsSnapshot.visibleChatColumns} · 在线 ${metricsSnapshot.onlineChatColumns} · 订阅 ${metricsSnapshot.activeSubscriptions} · 已跟踪账号 ${metricsSnapshot.trackedAccounts}`}
+                          />
+                        )}
+                        {procs.length === 0 ? (
+                          <Row label="正在统计当前内存占用…" />
+                        ) : (
+                          procs.map((m) => {
+                            const role = m.account ? accounts[m.account]?.name ?? '账号进程' : PROCESS_LABELS[m.kind] ?? m.kind
+                            const memKB = m.memKB ?? Math.round((m.memMB ?? 0) * 1024)
+                            return (
+                              <Row key={m.pid} label={role} desc={`PID ${m.pid} · ${m.kind}${m.cpu ? ` · CPU ${m.cpu}%` : ''}`}>
+                                <span className="set-value">{fmtMiB(memKB)} MiB</span>
+                              </Row>
+                            )
+                          })
+                        )}
+                      </>
+                    )
+                  })()}
                 </div>
               </>
             )}

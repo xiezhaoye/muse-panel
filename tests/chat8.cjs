@@ -61,6 +61,18 @@ app.whenReady().then(async () => {
   })()`)
   await wait(1500)
 
+  // 隐藏列不渲染消息/附件 DOM（只保留 ChatColumn 外壳与状态）
+  const domCounts = () => run(`({
+    hiddenA0Msgs: document.querySelectorAll('.chat-col[data-account="a0"] .chat-msg').length,
+    hiddenA4Msgs: document.querySelectorAll('.chat-col[data-account="a4"] .chat-msg').length,
+    hiddenImgs: document.querySelectorAll('.column.hidden .chat-attach-image, .column.hidden .chat-md-card').length,
+    visibleGroups: Array.from(document.querySelectorAll('.column')).filter(e => e.offsetParent !== null).length,
+    shells: document.querySelectorAll('.chat-col').length
+  })`)
+  assert.equal((await domCounts()).hiddenImgs, 0, '隐藏列不应保留图片/Markdown 预览 DOM')
+  assert.ok((await domCounts()).hiddenA0Msgs > 0, '当前可见列 a0 应有消息 DOM')
+  assert.equal((await domCounts()).hiddenA4Msgs, 0, '隐藏组 a4 不应渲染消息 DOM')
+
   // 连续切组 20 次（含流式接收期间），始终保持零账号网页
   for (let i = 0; i < 20; i++) {
     await run(`document.querySelectorAll('.tab')[${i % 2}].click()`)
@@ -73,6 +85,8 @@ app.whenReady().then(async () => {
   // 切回第一组：消息保留且不串到其他账号
   await run("document.querySelectorAll('.tab')[0].click()")
   await wait(1000)
+  assert.ok((await domCounts()).shells >= 8, '隐藏列仍保留 ChatColumn 外壳以便恢复状态')
+  assert.equal((await domCounts()).hiddenA4Msgs, 0, '切回第一组后第二组消息仍不渲染')
   const text = (acc) => run(`document.querySelector('.chat-col[data-account="${acc}"]').innerText`)
   assert.match(await text('a0'), /模拟演练回复/)
   assert.match(await text('a0'), /只发给 a0/)

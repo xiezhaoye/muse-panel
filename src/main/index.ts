@@ -11,8 +11,8 @@ import {
   shell,
   webContents
 } from 'electron'
-import { join } from 'node:path'
-import { writeFile } from 'node:fs/promises'
+import { basename, extname, join } from 'node:path'
+import { stat, writeFile } from 'node:fs/promises'
 import {
   configPath,
   flushConfig,
@@ -27,11 +27,12 @@ import { appendUsageLog, initUsageQueue, refreshUsage, saveUsage, usageQueueStat
 import { ChatManager } from './chat/manager'
 import { SimulatedChatTransport } from './chat/simulated'
 import { LightweightChatTransport } from './chat/lightweight/transport'
+import { findOtherUserDataInstances } from './instanceLock'
 import { createFileIdentityStore } from './chat/identityStore'
 import { RESOURCE_LIMITS, sanitizeFileName } from './chat/lightweight/media'
 import { effectiveViewMode } from '../shared/chat'
 import { checkForUpdates, initUpdater, installUpdate, pendingUpdateVersion } from './updater'
-import type { AppConfig } from '../shared/types'
+import type { AppConfig, MetricsSnapshot, ProcMetric } from '../shared/types'
 import { usageScrapeScript, type UsageReadResult, type UsageStructured } from '../shared/usage-read'
 
 // UA 归一化：去掉 Electron/x.y.z 和应用名，网站看到的就是普通 Chrome。
@@ -183,49 +184,59 @@ const wcIdToAccount = new Map<number, string>()
 // 这些账号的页面读完之后关不掉设置面板，改用离屏窗口读（重启应用后重试热路径）
 const liveBlocked = new Set<string>()
 
-interface MetricRow {
-  pid: number
-  kind: string
-  account?: string
-  memMB: number
-  cpu: number
-}
-
-/** 每个进程的常驻内存（KB → MB）与 CPU，能对上账号名的就标上 */
-function collectMetrics(): MetricRow[] {
+function collectMetrics(): MetricsSnapshot {
   const byPid = new Map<number, string>()
   for (const [wcId, accountId] of wcIdToAccount) {
     const pid = webContents.fromId(wcId)?.getOSProcessId()
     if (pid) byPid.set(pid, accountId)
   }
-  return app
+  // 保留原始 KiB 值，先求和再换算 MiB；不要先四舍五入每个进程再加总
+  const processes: ProcMetric[] = app
     .getAppMetrics()
-    .map((m) => ({
-      pid: m.pid,
-      kind: m.type,
-      account: byPid.get(m.pid),
-      memMB: Math.round((m.memory?.workingSetSize ?? 0) / 1024),
-      cpu: Math.round(m.cpu?.percentCPUUsage ?? 0)
-    }))
-    .sort((a, b) => b.memMB - a.memMB)
+    .map((m) => {
+      const memKB = Math.max(0, Math.round(m.memory?.workingSetSize ?? 0))
+      return {
+        pid: m.pid,
+        kind: m.type,
+        ...(byPid.get(m.pid) ? { account: byPid.get(m.pid) } : {}),
+        memKB,
+        memMB: memKB / 1024,
+        cpu: Math.round(m.cpu?.percentCPUUsage ?? 0)
+      }
+    })
+    .sort((a, b) => b.memKB - a.memKB)
+  const totalMemKB = processes.reduce((s, r) => s + r.memKB, 0)
+  const stats = chat?.stats() ?? { tracked: 0, visible: 0, online: 0, subscribed: 0 }
+  return {
+    capturedAt: Date.now(),
+    processes,
+    processCount: processes.length,
+    totalMemKB,
+    totalMemMB: totalMemKB / 1024,
+    visibleChatColumns: stats.visible,
+    onlineChatColumns: stats.online,
+    activeSubscriptions: stats.subscribed,
+    trackedAccounts: stats.tracked,
+    ...(chat ? { chatPerf: chat.perfStats() } : {})
+  }
 }
 
 /** 开发模式下每 15 秒在终端打一张内存表：谁在吃内存，一眼可见 */
 function startDevMetrics(): void {
   setInterval(() => {
-    const rows = collectMetrics()
-    const pages = rows.filter((r) => r.account)
-    const total = rows.reduce((s, r) => s + r.memMB, 0)
+    const m = collectMetrics()
+    const pages = m.processes.filter((r) => r.account)
     console.log(
-      `[diag] 总计 ${total}MB · ${pages.length} 个页面 ${pages.reduce((s, r) => s + r.memMB, 0)}MB · 空闲 CPU ${rows.reduce((s, r) => s + r.cpu, 0)}%`
+      `[diag] 进程工作集合计 ${m.totalMemMB.toFixed(1)} MiB · ${m.processCount} 个进程 · 页面 ${pages.length} 个 ${(
+        pages.reduce((s, r) => s + r.memKB, 0) / 1024
+      ).toFixed(1)} MiB · 可见列 ${m.visibleChatColumns} · 在线 ${m.onlineChatColumns} · 订阅 ${m.activeSubscriptions} · CPU ${m.processes.reduce((s, r) => s + r.cpu, 0)}%`
     )
-    console.table(rows.map((r) => ({ who: r.account ?? r.kind, pid: r.pid, MB: r.memMB, cpu: r.cpu })))
+    console.table(m.processes.map((r) => ({ who: r.account ?? r.kind, pid: r.pid, MiB: +(r.memKB / 1024).toFixed(1), cpu: r.cpu })))
   }, 15_000)
 }
 
 
 // 更新器需要：给界面发进度、按待安装状态重建菜单、拿到窗口设进度条
-initUpdater({ send, rebuildMenu: buildMenu, getWindow: () => win })
 
 function registerIpc(): void {
   // 侧栏收拢时隐藏左上角红绿灯，避免压在第一列列头上
@@ -493,7 +504,47 @@ function registerIpc(): void {
     chatApi(e).send(knownAccount(id), typeof text === 'string' ? text : '', typeof resendOf === 'string' ? resendOf : undefined)
   )
   ipcMain.handle('chat:cancel', (e, id) => chatApi(e).cancel(knownAccount(id)))
-  ipcMain.handle('chat:attach', (e, id, input) => chatApi(e).addAttachment(knownAccount(id), input))
+  ipcMain.handle('chat:attach', (e, id, input) => {
+    // 渲染层只能提交小数据 base64；文件路径附件只允许主进程文件选择器生成
+    const o = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>
+    return chatApi(e).addAttachment(knownAccount(id), {
+      name: String(o.name ?? '附件').slice(0, 200),
+      mime: String(o.mime ?? 'application/octet-stream').slice(0, 120),
+      size: Number(o.size) || 0,
+      dataBase64: typeof o.dataBase64 === 'string' ? o.dataBase64 : ''
+    })
+  })
+  ipcMain.handle('chat:pickAttachments', async (e, id) => {
+    const accountId = knownAccount(id)
+    const manager = chatApi(e)
+    const parent = win ?? undefined
+    const picked = parent
+      ? await dialog.showOpenDialog(parent, { title: '添加附件', properties: ['openFile', 'multiSelections'] })
+      : await dialog.showOpenDialog({ title: '添加附件', properties: ['openFile', 'multiSelections'] })
+    if (picked.canceled || !picked.filePaths.length) return { ok: true, canceled: true, snapshot: manager.snapshot(accountId) }
+    const mimeByExt: Record<string, string> = {
+      '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp',
+      '.svg': 'image/svg+xml', '.md': 'text/markdown', '.txt': 'text/plain', '.json': 'application/json',
+      '.pdf': 'application/pdf', '.zip': 'application/zip', '.csv': 'text/csv'
+    }
+    let snapshot = manager.snapshot(accountId)
+    for (const filePath of picked.filePaths) {
+      let size = 0
+      try {
+        const st = await stat(filePath)
+        if (!st.isFile()) return { ok: false, error: '附件不是普通文件', snapshot }
+        size = st.size
+      } catch {
+        return { ok: false, error: '附件文件不可读取', snapshot }
+      }
+      const name = basename(filePath)
+      const mime = mimeByExt[extname(filePath).toLowerCase()] ?? 'application/octet-stream'
+      const r = await manager.addAttachment(accountId, { name, mime, size, filePath })
+      snapshot = r.snapshot
+      if (!r.ok) return { ok: false, error: r.error, snapshot }
+    }
+    return { ok: true, snapshot }
+  })
   ipcMain.handle('chat:removeAttachment', (e, id, attId) => chatApi(e).removeAttachment(knownAccount(id), String(attId ?? '')))
   ipcMain.handle('chat:sync', (e, id) => chatApi(e).sync(knownAccount(id)))
   ipcMain.handle('chat:verify', (e, id, sendId) => chatApi(e).verify(knownAccount(id), String(sendId ?? '')))
@@ -503,6 +554,7 @@ function registerIpc(): void {
   ipcMain.handle('chat:retry', (e, id) => chatApi(e).retry(knownAccount(id)))
   ipcMain.handle('chat:markSeen', (e, id) => chatApi(e).markSeen(knownAccount(id)))
   ipcMain.handle('chat:refreshUnread', (e, id) => chatApi(e).refreshUnread(knownAccount(id)))
+  ipcMain.handle('chat:reportLatency', (_e, ms) => { chat?.recordDisplayLatency(Number(ms) || 0); return true })
   ipcMain.handle('chat:sessions', (e, id) => chatApi(e).listSessions(knownAccount(id)))
   ipcMain.handle('chat:switchSession', (e, id, conversationId) =>
     chatApi(e).switchSession(knownAccount(id), String(conversationId ?? 'main'))
@@ -616,54 +668,117 @@ function registerIpc(): void {
   ipcMain.on('notify', (_e, title: string, body: string) => new Notification({ title, body }).show())
 }
 
-app.whenReady().then(() => {
-  // 开发模式下 Dock 会显示 Electron 默认图标，手动换成应用图标（打包后由 .icns 决定）
-  if (process.platform === 'darwin' && !app.isPackaged) {
-    const iconPath = join(__dirname, '../../resources/icon-1024.png')
-    const icon = nativeImage.createFromPath(iconPath)
-    if (!icon.isEmpty()) app.dock?.setIcon(icon)
+let pendingSecondInstanceFocus = false
+
+function focusMainWindow(): void {
+  if (!win || win.isDestroyed()) {
+    pendingSecondInstanceFocus = true
+    return
   }
-  // 账号页面里用不上拼写检查，关掉省一点内存和 CPU
-  app.on('session-created', (ses) => ses.setSpellCheckerEnabled(false))
-  const cfg = loadConfig()
-  // 轻量聊天只走轻量通道：真实轻量（主进程直连私有网关）或本机模拟演练；完整网页不再作为聊天通道
-  const simulatedTransport = new SimulatedChatTransport()
-  const lightweightTransport = new LightweightChatTransport()
-  chat = new ChatManager({
-    channel: () => getConfig().rules.lightChat.channel,
-    createTransport: (ch) => (ch === 'simulated' ? simulatedTransport : lightweightTransport),
-    onSnapshot: (accountId, snapshot) => send('chat:snapshot', accountId, snapshot),
-    identityStore: createFileIdentityStore(join(app.getPath('userData'), 'lightweight-identities.json')),
-    requireIdentityConfirm: true
+  try {
+    if (win.isMinimized()) win.restore()
+    if (!win.isVisible()) win.show()
+    win.focus()
+    if (process.platform === 'darwin') app.focus({ steal: true })
+  } catch {}
+}
+
+function startApp(): void {
+  // 新版之间：Electron 单实例锁；相同数据目录二次启动聚焦主窗口，不加载第二份配置
+  app.on('second-instance', () => {
+    // 主窗口可能还没创建完；延后到 ready 后处理
+    if (!app.isReady()) {
+      app.whenReady().then(focusMainWindow, () => {})
+      return
+    }
+    focusMainWindow()
   })
-  buildMenu()
-  registerIpc()
-  createWindow(cfg)
-  // 不在启动时自动检查更新，只有用户点「检查更新…」才查
+  initUpdater({ send, rebuildMenu: buildMenu, getWindow: () => win })
+  app.whenReady().then(() => {
+    // 开发模式下 Dock 会显示 Electron 默认图标，手动换成应用图标（打包后由 .icns 决定）
+    if (process.platform === 'darwin' && !app.isPackaged) {
+      const iconPath = join(__dirname, '../../resources/icon-1024.png')
+      const icon = nativeImage.createFromPath(iconPath)
+      if (!icon.isEmpty()) app.dock?.setIcon(icon)
+    }
+    // 账号页面里用不上拼写检查，关掉省一点内存和 CPU
+    app.on('session-created', (ses) => ses.setSpellCheckerEnabled(false))
+    const cfg = loadConfig()
+    // 轻量聊天只走轻量通道：真实轻量（主进程直连私有网关）或本机模拟演练；完整网页不再作为聊天通道
+    const simulatedTransport = new SimulatedChatTransport()
+    const lightweightTransport = new LightweightChatTransport()
+    chat = new ChatManager({
+      channel: () => getConfig().rules.lightChat.channel,
+      createTransport: (ch) => (ch === 'simulated' ? simulatedTransport : lightweightTransport),
+      onSnapshot: (accountId, snapshot) => send('chat:snapshot', accountId, snapshot),
+      identityStore: createFileIdentityStore(join(app.getPath('userData'), 'lightweight-identities.json')),
+      requireIdentityConfirm: true
+    })
+    buildMenu()
+    registerIpc()
+    createWindow(cfg)
+    if (pendingSecondInstanceFocus) {
+      pendingSecondInstanceFocus = false
+      focusMainWindow()
+    }
+    // 不在启动时自动检查更新，只有用户点「检查更新…」才查
 
-  onConfigChange((c) => {
-    send('config:changed', c)
-    // 清理已删除账号、切回网页或关闭轻量功能的会话与订阅
-    chat?.prune(
-      new Set(Object.keys(c.accounts).filter((id) => effectiveViewMode(c.accounts[id], c.rules.lightChat) === 'chat'))
-    )
+    onConfigChange((c) => {
+      send('config:changed', c)
+      // 清理已删除账号、切回网页或关闭轻量功能的会话与订阅
+      chat?.prune(
+        new Set(Object.keys(c.accounts).filter((id) => effectiveViewMode(c.accounts[id], c.rules.lightChat) === 'chat'))
+      )
+    })
+    // 冷路径的串行队列状态（排队中 / 读取中）推给界面
+    initUsageQueue((id, state) => send('usage:state', id, state))
+    // 自动刷新由渲染层驱动（它知道哪些页面已经加载，热路径不用开窗）
+    if (!app.isPackaged) startDevMetrics()
+
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) createWindow(getConfig())
+    })
   })
-  // 冷路径的串行队列状态（排队中 / 读取中）推给界面
-  initUsageQueue((id, state) => send('usage:state', id, state))
-  // 自动刷新由渲染层驱动（它知道哪些页面已经加载，热路径不用开窗）
-  if (!app.isPackaged) startDevMetrics()
 
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow(getConfig())
+  app.on('before-quit', () => {
+    for (const w of loginWindows.values()) { if (!w.isDestroyed()) w.close() }
+    chat?.dispose()
+    flushConfig()
   })
-})
 
-app.on('before-quit', () => {
-  for (const w of loginWindows.values()) { if (!w.isDestroyed()) w.close() }
-  chat?.dispose()
-  flushConfig()
-})
+  app.on('window-all-closed', () => {
+    if (process.platform !== 'darwin') app.quit()
+  })
+}
 
-app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') app.quit()
-})
+// 单实例与跨版本同目录保护：必须在读取配置/创建窗口/写入任何状态之前完成。
+// requestSingleInstanceLock 失败说明新版实例已在运行（它会在 second-instance 收到通知并聚焦）。
+// Electron 旧版可能不参与这把锁，再通过进程表的 --user-data-dir 检测同目录旧版，提示后退出，
+// 不删除任何锁文件，也不静默切换数据目录（避免账号看起来消失）。
+const userDataDir = app.getPath('userData')
+const gotSingleInstanceLock = app.requestSingleInstanceLock()
+if (!gotSingleInstanceLock) {
+  app.quit()
+} else {
+  const conflicts = findOtherUserDataInstances(userDataDir, process.pid)
+  if (conflicts.length > 0) {
+    const detail = conflicts
+      .map((c) => `PID ${c.pid}${c.command ? ` · ${c.command.slice(0, 160)}` : ''}`)
+      .join('\n')
+    const marker = process.env.MUSE_PANEL_INSTANCE_CONFLICT_MARKER
+    const message =
+      '检测到另一个 Muse Panel 正在使用同一数据目录。为避免同时写入配置和登录态，本次启动将退出。\n\n' +
+      `数据目录：${userDataDir}\n${detail}\n\n请先退出另一个版本（或使用独立测试数据目录）后再启动。`
+    if (marker) {
+      // 自动化验收用：不弹窗阻塞，记录冲突信息后退出
+      void writeFile(marker, JSON.stringify({ message, conflicts, userDataDir }), 'utf8').finally(() => app.quit())
+    } else {
+      void app.whenReady().then(() => {
+        dialog.showMessageBoxSync({ type: 'warning', buttons: ['退出'], defaultId: 0, message: 'Muse Panel 数据目录被占用', detail })
+        app.quit()
+      })
+    }
+  } else {
+    startApp()
+  }
+}

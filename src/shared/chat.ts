@@ -115,12 +115,15 @@ export const ATTACHMENT_LIMITS = {
   inlineMaxBytes: 8 * 1024 * 1024
 } as const
 
-/** 渲染层选择并交给主进程的待发送附件（主进程内存暂存，不写盘） */
+/** 待发送附件来源：界面只传元数据/不透明引用；主进程选择文件时用 filePath 暂存，发送时按块读取 */
 export type PendingAttachmentInput = {
   name: string
   mime: string
   size: number
-  dataBase64: string
+  /** 小测试/模拟调用兼容：内联 base64；真实界面选择文件走主进程 filePath */
+  dataBase64?: string
+  /** 仅主进程 file picker 产生的文件路径（IPC chat:attach 不接受渲染层传入） */
+  filePath?: string
 }
 
 export type PendingAttachmentInfo = {
@@ -195,9 +198,12 @@ export interface ChatSnapshot {
   error?: string | null
   messages: ChatView['main']
   subtasks: Message[]
-  /** 向上按需加载的更早消息（去重后） */
+  /** 向上按需加载的更早消息（去重后）；olderIncluded=false 表示本次快照省略旧历史，渲染层应沿用上次值 */
   older: Message[]
+  olderIncluded?: boolean
   hasMoreHistory: boolean
+  /** 快照生成时间（用于测量到显示端的延迟） */
+  publishedAt?: number
   local: Send[]
   /** 尚未发送的附件（仅元数据；内容只在主进程内存） */
   pendingAttachments?: PendingAttachmentInfo[]

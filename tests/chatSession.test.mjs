@@ -200,6 +200,30 @@ test('60ms 批量刷新，慢消费者保留结束和错误', async t => {
   batch.close()
 })
 
+test('60ms 批量刷新惰性构建：文本流合并只构建一次，终态立即构建', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const seen = []
+  let builds = 0
+  const batch = batchSnapshots(
+    async (value) => { seen.push(value) },
+    assert.fail,
+    () => { builds++ }
+  )
+  const lazy = (text) => () => text
+  batch.push({ event: 'text.append' }, lazy('a'))
+  batch.push({ event: 'text.replace' }, lazy('ab'))
+  batch.push({ event: 'text.append' }, lazy('abc'))
+  assert.equal(builds, 0, '合并窗口内不应构建快照')
+  t.mock.timers.tick(60)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(seen, ['abc'])
+  assert.equal(builds, 1, '三个文本事件只构建一次快照')
+  batch.push({ event: 'message.end' }, lazy('done'))
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(seen, ['abc', 'done'])
+  batch.close()
+})
+
 test('提交事件丢失且历史存在冲突回执时保持未知', async () => {
   const { s, emit, b, mock, sync } = await open()
   const { sendId } = s.observe('待核对')

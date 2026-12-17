@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import type { AppConfig, ProcMetric, Usage } from '../shared/types'
+import type { AppConfig, MetricsSnapshot, Usage } from '../shared/types'
 import type { UsageReadResult, UsageStructured } from '../shared/usage-read'
 import type { ChatSnapshot, PendingAttachmentInput } from '../shared/chat'
 import type { ChatSearchHit } from '../main/chat/manager'
@@ -31,7 +31,7 @@ const api = {
   // 开发面板：把 webContentsId 报给主进程，好在内存表里对上账号名
   reportWebContentsId: (accountId: string, wcId: number) => ipcRenderer.send('diag:wcId', accountId, wcId),
   preview: (id: string): Promise<string | null> => ipcRenderer.invoke('page:preview', id),
-  metrics: (): Promise<ProcMetric[]> => ipcRenderer.invoke('diag:metrics'),
+  metrics: (): Promise<MetricsSnapshot> => ipcRenderer.invoke('diag:metrics'),
   usageQueueState: (): Promise<Record<string, 'queued' | 'running' | 'idle'>> => ipcRenderer.invoke('usage:queueState'),
   clearAccountData: (id: string) => ipcRenderer.invoke('account:clearData', id),
   openLogin: (id: string): Promise<void> => ipcRenderer.invoke('account:openLogin', id),
@@ -50,6 +50,8 @@ const api = {
     cancel: (id: string): Promise<{ ok: boolean; error?: string; snapshot: ChatSnapshot }> => ipcRenderer.invoke('chat:cancel', id),
     attach: (id: string, input: PendingAttachmentInput): Promise<{ ok: boolean; error?: string; snapshot: ChatSnapshot }> =>
       ipcRenderer.invoke('chat:attach', id, input),
+    pickAttachments: (id: string): Promise<{ ok: boolean; canceled?: boolean; error?: string; snapshot: ChatSnapshot }> =>
+      ipcRenderer.invoke('chat:pickAttachments', id),
     removeAttachment: (id: string, attachmentId: string): Promise<ChatSnapshot> => ipcRenderer.invoke('chat:removeAttachment', id, attachmentId),
     sync: (id: string): Promise<ChatSnapshot> => ipcRenderer.invoke('chat:sync', id),
     retry: (id: string): Promise<ChatSnapshot> => ipcRenderer.invoke('chat:retry', id),
@@ -57,6 +59,7 @@ const api = {
     confirmIdentity: (id: string): Promise<ChatSnapshot> => ipcRenderer.invoke('chat:confirmIdentity', id),
     markSeen: (id: string): Promise<ChatSnapshot> => ipcRenderer.invoke('chat:markSeen', id),
     refreshUnread: (id: string): Promise<ChatSnapshot> => ipcRenderer.invoke('chat:refreshUnread', id),
+    reportLatency: (ms: number): Promise<boolean> => ipcRenderer.invoke('chat:reportLatency', ms),
     sessions: (id: string): Promise<ChatSnapshot> => ipcRenderer.invoke('chat:sessions', id),
     switchSession: (
       id: string,

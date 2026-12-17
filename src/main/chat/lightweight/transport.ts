@@ -1,6 +1,7 @@
 // 真实轻量通道：直接与 Muse 私有网关（wss://hatch.metaaivm.com/v1/noise）通信，
 // 不加载任何账号网页 / BrowserWindow。协议经逆向验证（Noise XX + protobuf 帧 + HTTP-over-Noise）。
 import { readFileSync, writeFileSync, mkdirSync, chmodSync } from 'node:fs'
+import { open, readFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import type { Binding, ChatEvent, ChatTransport, History, HistoryQuery, Message, Payload, Send, Work } from '../model.ts'
 import {
@@ -1602,15 +1603,18 @@ export class LightweightChatTransport implements ChatTransport {
       let idx = 0
       for (const att of attachments ?? []) {
         const mime = att.mime || 'application/octet-stream'
-        const decodedLen = att.size || Math.floor((att.dataBase64.length * 3) / 4)
+        const decodedLen = att.size || (att.dataBase64 ? Math.floor((att.dataBase64.length * 3) / 4) : 0)
         if (decodedLen > ATTACHMENT_LIMITS.inlineMaxBytes) {
-          const relPath = await this.uploadAttachmentFile(st, client, att, idx)
+          const relPath = att.filePath
+            ? await this.uploadAttachmentFilePath(st, client, att, att.filePath, idx)
+            : await this.uploadAttachmentFile(st, client, att, idx)
           items.push({ type: 'file_ref', mime_type: mime, path: relPath, filename: att.name })
         } else {
+          const dataBase64 = att.dataBase64 ?? (att.filePath ? (await readFile(att.filePath)).toString('base64') : '')
           items.push({
             type: mime.startsWith('image/') ? 'image' : 'file',
             mime_type: mime,
-            data_base64: att.dataBase64,
+            data_base64: dataBase64,
             filename: att.name
           })
         }
@@ -1841,7 +1845,46 @@ export class LightweightChatTransport implements ChatTransport {
     return { ok: true }
   }
 
-  /** 大附件分块上传：POST /fs/write（256KB/块，首块 overwrite+create_parent，其余 append） */
+  /** 写一个 256KB 分块；第一块用 overwrite+create_parent，路径以 / 开头 400 时退回相对路径 */
+  private async writeUploadChunk(
+    st: State,
+    client: GatewayLike,
+    rel: string,
+    writePath: string,
+    chunkIndex: number,
+    dataB64: string
+  ): Promise<string> {
+    const makeBody = (p: string, first: boolean): Record<string, unknown> => ({
+      path: p,
+      data_base64: dataB64,
+      overwrite: first,
+      append: !first,
+      create_parent: first
+    })
+    let res = await client.http({
+      verb: 'POST',
+      path: '/fs/write',
+      body: makeBody(writePath, chunkIndex === 0),
+      timeoutMs: 30_000
+    })
+    if (res.status === 400 && chunkIndex === 0 && writePath !== rel) {
+      const retry = await client.http({
+        verb: 'POST',
+        path: '/fs/write',
+        body: makeBody(rel, true),
+        timeoutMs: 30_000
+      })
+      if (retry.status >= 200 && retry.status < 300) writePath = rel
+      res = retry
+    }
+    if (res.status < 200 || res.status >= 300) {
+      this.log(st.accountId, 'attachment-upload-failed', { status: res.status, chunk: chunkIndex })
+      throw new Error(`FS_WRITE_HTTP_${res.status}`)
+    }
+    return writePath
+  }
+
+  /** 大附件分块上传（base64 输入兼容路径）：POST /fs/write（256KB/块） */
   private async uploadAttachmentFile(
     st: State,
     client: GatewayLike,
@@ -1849,51 +1892,57 @@ export class LightweightChatTransport implements ChatTransport {
     idx: number
   ): Promise<string> {
     const rel = buildUploadRelPath(att.name, idx)
-    const raw = Buffer.from(att.dataBase64, 'base64')
+    const raw = Buffer.from(att.dataBase64 ?? '', 'base64')
     if (!raw.length) {
-      const res = await client.http({
-        verb: 'POST',
-        path: '/fs/write',
-        body: { path: `/${rel}`, data_base64: '', overwrite: true, append: false, create_parent: true },
-        timeoutMs: 20_000
-      })
-      if (res.status < 200 || res.status >= 300) throw new Error(`FS_WRITE_HTTP_${res.status}`)
-      return rel
+      return (await this.writeUploadChunk(st, client, rel, `/${rel}`, 0, '')).replace(/^\//, '')
     }
     let writePath = `/${rel}`
     let chunkIndex = 0
     for (let off = 0; off < raw.length; off += UPLOAD_CHUNK_BYTES, chunkIndex++) {
       const chunk = raw.subarray(off, Math.min(off + UPLOAD_CHUNK_BYTES, raw.length))
-      const dataB64 = chunk.toString('base64')
-      const makeBody = (path: string, first: boolean): Record<string, unknown> => ({
-        path,
-        data_base64: dataB64,
-        overwrite: first,
-        append: !first,
-        create_parent: first
-      })
-      let res = await client.http({
-        verb: 'POST',
-        path: '/fs/write',
-        body: makeBody(writePath, chunkIndex === 0),
-        timeoutMs: 30_000
-      })
-      if (res.status === 400 && chunkIndex === 0 && writePath !== rel) {
-        const retry = await client.http({
-          verb: 'POST',
-          path: '/fs/write',
-          body: makeBody(rel, true),
-          timeoutMs: 30_000
-        })
-        if (retry.status >= 200 && retry.status < 300) writePath = rel
-        res = retry
-      }
-      if (res.status < 200 || res.status >= 300) {
-        this.log(st.accountId, 'attachment-upload-failed', { status: res.status, chunk: chunkIndex })
-        throw new Error(`FS_WRITE_HTTP_${res.status}`)
-      }
+      writePath = await this.writeUploadChunk(st, client, rel, writePath, chunkIndex, chunk.toString('base64'))
     }
     return writePath.startsWith('/') ? writePath.slice(1) : writePath
+  }
+
+  /** 大附件分块上传（主进程文件路径）：按块从磁盘读取，避免整文件 base64/DataURL 多份拷贝 */
+  private async uploadAttachmentFilePath(
+    st: State,
+    client: GatewayLike,
+    att: PendingAttachmentInput,
+    filePath: string,
+    idx: number
+  ): Promise<string> {
+    const rel = buildUploadRelPath(att.name, idx)
+    const fh = await open(filePath, 'r')
+    try {
+      const stat = await fh.stat()
+      if (!stat.size) {
+        const p = await this.writeUploadChunk(st, client, rel, `/${rel}`, 0, '')
+        return p.startsWith('/') ? p.slice(1) : p
+      }
+      const buf = Buffer.allocUnsafe(UPLOAD_CHUNK_BYTES)
+      let offset = 0
+      let chunkIndex = 0
+      let writePath = `/${rel}`
+      while (offset < stat.size) {
+        const { bytesRead } = await fh.read(buf, 0, UPLOAD_CHUNK_BYTES, offset)
+        if (!bytesRead) break
+        writePath = await this.writeUploadChunk(
+          st,
+          client,
+          rel,
+          writePath,
+          chunkIndex,
+          buf.subarray(0, bytesRead).toString('base64')
+        )
+        offset += bytesRead
+        chunkIndex++
+      }
+      return writePath.startsWith('/') ? writePath.slice(1) : writePath
+    } finally {
+      await fh.close().catch(() => {})
+    }
   }
 
   private async fetchUrlResource(

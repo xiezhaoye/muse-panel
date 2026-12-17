@@ -27,6 +27,10 @@ let expectChatCols = 0
 if (SCENARIO === 'S0') {
   accounts = {}
   tabs = [{ id: 't1', name: 'T1', accountIds: [] }]
+} else if (SCENARIO === 'S1') {
+  accounts = { a0: mkAcc('a0', 'chat') }
+  tabs = [{ id: 't1', name: 'T1', accountIds: ['a0'] }]
+  expectChatCols = 1
 } else if (SCENARIO === 'S4') {
   accounts = Object.fromEntries(Array.from({ length: 4 }, (_, i) => [`a${i}`, mkAcc(`a${i}`, 'chat')]))
   tabs = [{ id: 't1', name: 'T1', accountIds: ['a0', 'a1', 'a2', 'a3'] }]
@@ -72,12 +76,16 @@ if (SCENARIO === 'S4MIX') {
 const t0 = Date.now()
 const samples = []
 function descendants(rootPid) {
-  const out = spawnSync('ps', ['-axo', 'pid=,ppid=,rss=,%cpu='], { encoding: 'utf8' }).stdout || ''
+  const out = spawnSync('ps', ['-axww', '-o', 'pid=,ppid=,rss=,%cpu=,command='], { encoding: 'utf8' }).stdout || ''
   const rows = out
     .split('\n')
-    .map((l) => l.trim().split(/\s+/))
-    .filter((a) => a.length >= 4)
-    .map((a) => ({ pid: Number(a[0]), ppid: Number(a[1]), rssKb: Number(a[2]), cpu: Number(a[3]) }))
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .map((l) => {
+      const m = /^(\d+)\s+(\d+)\s+(\d+)\s+([\d.]+)\s+(.*)$/.exec(l)
+      return m ? { pid: Number(m[1]), ppid: Number(m[2]), rssKb: Number(m[3]), cpu: Number(m[4]), command: m[5] } : null
+    })
+    .filter((r) => r && !r.command.startsWith('ps '))
   const set = new Set([rootPid])
   let changed = true
   while (changed) {
@@ -91,21 +99,82 @@ function descendants(rootPid) {
   }
   return rows.filter((r) => set.has(r.pid))
 }
+function windowState() {
+  try {
+    const ws = BrowserWindow.getAllWindows()
+    const w = ws[0]
+    if (!w || w.isDestroyed()) return null
+    const bounds = w.getBounds()
+    const wc = w.webContents
+    return {
+      pid: wc ? wc.getOSProcessId() : null,
+      visible: w.isVisible(),
+      minimized: w.isMinimized(),
+      focused: w.isFocused(),
+      bounds,
+      devicePixelRatio: wc ? wc.getZoomFactor() * (require('electron').screen?.getPrimaryDisplay?.().scaleFactor ?? 1) : null
+    }
+  } catch {
+    return null
+  }
+}
+
 function measure() {
+  // 每次采样动态按本实例根 PID 发现全部子进程（含新起/退出的 helper）
   const procs = descendants(process.pid)
   const rssMiB = procs.reduce((a, p) => a + p.rssKb, 0) / 1024
   const cpu = procs.reduce((a, p) => a + p.cpu, 0)
   let footprintMiB = null
+  let footprintStatus = 'unavailable'
+  let footprintError = null
+  let procsOut = procs.map((p) => ({
+    pid: p.pid,
+    ppid: p.ppid,
+    rssMiB: +(p.rssKb / 1024).toFixed(1),
+    cpu: +p.cpu.toFixed(1),
+    footprintMiB: null
+  }))
   try {
-    const fpFile = join(path, `fp-${Date.now()}.json`)
+    const fpFile = join(path, `fp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}.json`)
     const r = spawnSync('footprint', ['-j', fpFile, ...procs.map((p) => String(p.pid))], { encoding: 'utf8' })
-    if (r.status === 0) {
+    if (r.status === 0 && r.stdout !== undefined) {
       const d = JSON.parse(readFileSync(fpFile, 'utf8'))
-      footprintMiB = (d.processes || []).reduce((a, p) => a + (p.footprint || 0), 0) / (1024 * 1024)
-      try { rmSync(fpFile) } catch {}
+      const byPid = new Map((d.processes || []).map((p) => [Number(p.pid), Number(p.footprint) || 0]))
+      let known = 0
+      procsOut = procsOut.map((p) => {
+        const bytes = byPid.get(p.pid)
+        if (bytes == null) return p
+        known++
+        return { ...p, footprintMiB: +(bytes / (1024 * 1024)).toFixed(1) }
+      })
+      if (known === procsOut.length && procsOut.length > 0) {
+        const totalBytes = procsOut.reduce((a, p) => a + (p.footprintMiB || 0) * 1024 * 1024, 0)
+        footprintMiB = totalBytes / (1024 * 1024)
+        footprintStatus = 'ok'
+      } else if (known > 0) {
+        footprintStatus = 'partial'
+        footprintError = 'footprint 未覆盖全部进程（见 processes 中 null）'
+      } else {
+        footprintError = 'footprint 未返回任何进程数据'
+      }
+    } else {
+      footprintError = (r.stderr || '').trim().slice(0, 120) || `footprint exit ${r.status}`
     }
-  } catch {}
-  return { t: Date.now() - t0, rssMiB: +rssMiB.toFixed(1), footprintMiB: footprintMiB == null ? null : +footprintMiB.toFixed(1), cpu: +cpu.toFixed(1), procs: procs.length }
+    try { rmSync(fpFile) } catch {}
+  } catch (e) {
+    footprintError = String(e?.message || e).slice(0, 120)
+  }
+  return {
+    t: Date.now() - t0,
+    rssMiB: +rssMiB.toFixed(1),
+    footprintMiB: footprintStatus === 'ok' ? +footprintMiB.toFixed(1) : null,
+    footprintStatus,
+    ...(footprintError ? { footprintError } : {}),
+    cpu: +cpu.toFixed(1),
+    procs: procs.length,
+    processes: procsOut,
+    window: windowState()
+  }
 }
 const sampler = setInterval(() => { try { samples.push(measure()) } catch {} }, SAMPLE_MS)
 setTimeout(() => { console.log('MEM HARD TIMEOUT'); app.exit(3) }, SETTLE_MS + DURATION_MS + 60000)
@@ -161,6 +230,7 @@ app.whenReady().then(async () => {
   const rssStable = val(settled, 'rssMiB')
   const cpuStable = val(settled, 'cpu')
   const last = samples.at(-1)
+  const chatStats = await run(`window.panel.metrics().then(m => ({ visibleChatColumns: m.visibleChatColumns, onlineChatColumns: m.onlineChatColumns, activeSubscriptions: m.activeSubscriptions, processCount: m.processCount, totalMemKB: m.totalMemKB, totalMemMB: m.totalMemMB }))`)
   const result = {
     scenario: SCENARIO,
     note: SCENARIO === 'S4MIX' ? '3 轻量模拟 + 1 最小 mock 网页（非真实 muse 页面）' : '模拟通道，无真实账号/网页',
@@ -173,9 +243,13 @@ app.whenReady().then(async () => {
     stableRssMedianMiB: median(rssStable),
     stableRssPeakMiB: rssStable.length ? Math.max(...rssStable) : null,
     idleCpuMedianPct: median(cpuStable),
+    footprintStatuses: [...new Set(samples.map((s) => s.footprintStatus))],
     last,
     webviews: views,
-    chatColumns: cols
+    chatColumns: cols,
+    chatStats,
+    perProcess: last?.processes ?? [],
+    window: last?.window ?? null
   }
   console.log('MEMRESULT ' + JSON.stringify(result))
   app.exit(0)

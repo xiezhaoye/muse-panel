@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { closestCenter, CollisionDetection, DndContext, DragEndEvent, DragOverEvent, DragOverlay, DragStartEvent, MeasuringStrategy, Modifier, PointerSensor, pointerWithin, useSensor, useSensors } from '@dnd-kit/core'
 import { getEventCoordinates } from '@dnd-kit/utilities'
 import { arrayMove, horizontalListSortingStrategy, SortableContext } from '@dnd-kit/sortable'
@@ -13,6 +13,8 @@ import { registry } from './webviewRegistry'
 import { IconGear, IconSearch, IconSidebar } from './components/icons'
 import { SettingsDialog, type UpdateState } from './components/SettingsDialog'
 import { SearchPanel } from './components/SearchPanel'
+import { chatStore, type AccountChatSummary } from './chatStore'
+import { selectStaleAutoRefreshIds } from './usageSchedule'
 
 // 碰撞检测：列很宽、组名条很小，默认的矩形重叠算法几乎判不到组上。
 // 拖账号时：指针落在某个组名上 → 该组；否则取指针横向所在的那一列（列是满高的，只看 x）。
@@ -55,11 +57,6 @@ interface DragPreview {
   view: string
 }
 
-function chatNeedsLogin(snap: ChatSnapshot | undefined): boolean {
-  if (!snap || snap.available) return false
-  return /LOGIN_REQUIRED|登录已失效|IDENTITY_UNKNOWN|无法核对当前登录身份/.test(snap.reason ?? '')
-}
-
 export function App(): React.JSX.Element {
   const [cfg, setCfg] = useState<AppConfig | null>(null)
   const [musePreload, setMusePreload] = useState('')
@@ -94,10 +91,11 @@ export function App(): React.JSX.Element {
   const shownRef = useRef<string[]>([])
   const collision = useMemo(() => makeCollision(() => shownRef.current), [])
 
-  // ---------- 轻量聊天：快照、已读锚点与分组提醒 ----------
-  const [chatSnaps, setChatSnaps] = useState<Record<string, ChatSnapshot>>({})
+  // ---------- 聊天：渲染层只挂一次主进程快照订阅；侧栏只读摘要（流式正文变化不重渲染顶栏） ----------
+  const subscribeChatSummary = useCallback((cb: () => void) => chatStore.subscribeSummary(cb), [])
+  const getChatSummary = useCallback(() => chatStore.getSummarySnapshot(), [])
+  const chatSummary = useSyncExternalStore(subscribeChatSummary, getChatSummary, () => ({} as Record<string, AccountChatSummary>))
   const [chatSeen, setChatSeen] = useState<Record<string, string>>({})
-  useEffect(() => window.panel.chat.onSnapshot((id, snap) => setChatSnaps((m) => ({ ...m, [id]: snap }))), [])
   const markChatSeen = useCallback((id: string, messageId: string) => {
     setChatSeen((s) => (s[id] === messageId ? s : { ...s, [id]: messageId }))
   }, [])
@@ -122,7 +120,7 @@ export function App(): React.JSX.Element {
 
   const [usageState, setUsageState] = useState<Record<string, 'queued' | 'running'>>({})
   const pages = usePages(cfg, !!drag, usageState, settingsOpen)
-  const { mounted, snapshots } = pages
+  const { mounted, snapshots, visible: visibleAccounts, hiddenSince } = pages
   const [usageFlash, setUsageFlash] = useState<Record<string, UsageFlash>>({})
   const flashTimers = useRef<Record<string, ReturnType<typeof setTimeout>>>({})
   useEffect(() => {
@@ -142,6 +140,7 @@ export function App(): React.JSX.Element {
   }, [])
   // 刷新额度：账号页面已经加载 → 借这一列现成的页面读（亚秒级、不开窗）；
   // 没加载/休眠中 → 交回主进程开离屏窗口（约 7 秒，全局串行）。
+  // automatic=true 只供可见且未最小化的当前组列使用；手动刷新不受限。
   const refreshUsage = useCallback(async (id: string, automatic = false): Promise<void> => {
     const before = cfgRef.current?.accounts[id]?.usage
     let after: Usage | null = null
@@ -151,10 +150,13 @@ export function App(): React.JSX.Element {
     const live = registry.isReady(id) && !account?.sleeping
     const chatMode = !!account && effectiveViewMode(account, cfgRef.current?.rules.lightChat) === 'chat'
     if (automatic) {
+      // 自动刷新只处理当前可见列；最小化/页面不可见时跳过，避免后台批量开新窗口
+      if (document.hidden || hiddenSince !== null) return
+      if (!visibleAccounts.has(id)) return
       if (live) {
         if (protectedPage(registry.get(id)?.status ?? null)) return
       } else if (!chatMode) {
-        // 网页模式的账号没加载时不自动唤醒；轻量聊天列没有网页，允许冷路径离屏读取额度
+        // 网页模式未加载时不自动唤醒；聊天账号只对可见列允许离屏读取
         return
       }
     }
@@ -199,7 +201,7 @@ export function App(): React.JSX.Element {
         }),
       3000
     )
-  }, [])
+  }, [hiddenSince, visibleAccounts])
   // 刷新整组：按列的顺序依次加入队列（串行执行）
   const refreshGroup = useCallback(
     (tabId: string) => {
@@ -211,22 +213,26 @@ export function App(): React.JSX.Element {
 
   // ---------- 定时刷新 ----------
   // 间隔在设置里配（rules.usage.intervalMin，0 = 关闭），不再写死「每小时、5:00–22:00」。
-  // 定时刷新只复用已加载的页面，避免重新唤醒已回收的账号。
+  // 定时刷新只处理当前组、视口内可见且数据已过期的账号；切组/最小化不触发整批冷加载。
   const refreshStaleAccounts = useCallback(
     async (olderThanMs: number | null) => {
-      const now = Date.now()
-      const lightChat = cfgRef.current?.rules.lightChat
-      const ids = Object.values(cfgRef.current?.accounts ?? {})
-        .filter((a) => !a.sleeping && (registry.isReady(a.id) || effectiveViewMode(a, lightChat) === 'chat'))
-        .filter((a) => (olderThanMs == null ? true : !a.usage?.updatedAt || now - a.usage.updatedAt > olderThanMs))
-        .map((a) => a.id)
+      const ids = selectStaleAutoRefreshIds({
+        cfg: cfgRef.current,
+        visibleIds: visibleAccounts,
+        hiddenSince,
+        documentHidden: document.hidden,
+        now: Date.now(),
+        olderThanMs,
+        liveReady: (id) => registry.isReady(id)
+      })
       if (!ids.length) return
       for (const id of ids) {
         if (!cfgRef.current?.rules.usage.intervalMin) break
+        if (document.hidden || hiddenSince !== null) break
         await refreshUsage(id, true)
       }
     },
-    [refreshUsage]
+    [refreshUsage, hiddenSince, visibleAccounts]
   )
 
   const autoRefreshMin = cfg?.rules.usage.intervalMin ?? 0
@@ -347,47 +353,41 @@ export function App(): React.JSX.Element {
     return m
   }, [statuses, tabOf, mounted])
 
-  // 分组提醒：等待审批 / 未读新消息 / 进行中（只根据已有快照，不读取正文到通知）
+  // 分组提醒：等待审批 / 未读新消息 / 进行中（只读摘要，不读取正文到通知）
   const chatAlerts = useMemo(() => {
     const m: Record<string, { approval: number; unread: number; busy: number }> = {}
     if (!cfg) return m
-    for (const [id, snap] of Object.entries(chatSnaps)) {
+    for (const [id, summary] of Object.entries(chatSummary)) {
       const acc = cfg.accounts[id]
       const tabId = tabOf[id]
-      if (!acc || !tabId || !snap.available) continue
+      if (!acc || !tabId || !summary.available) continue
       if (effectiveViewMode(acc, cfg.rules.lightChat) !== 'chat') continue
       const a = (m[tabId] ??= { approval: 0, unread: 0, busy: 0 })
-      if (snap.active.some((w) => w.kind === 'approval') || Object.values(snap.turns).includes('等待审批')) a.approval++
-      if (
-        snap.active.length > 0 ||
-        snap.local.some((x) => x.phase === 'observed' || x.phase === 'submitted')
-      ) {
-        a.busy++
-      }
-      if (typeof snap.serverUnread === 'number' && snap.serverUnread > 0) {
-        a.unread += snap.serverUnread
+      if (summary.approval) a.approval++
+      if (summary.busy) a.busy++
+      if (typeof summary.serverUnread === 'number' && summary.serverUnread > 0) {
+        a.unread += summary.serverUnread
       } else {
         const seen = chatSeen[id]
         if (seen) {
-          const idx = snap.messages.findIndex((x) => x.messageId === seen)
-          if (idx >= 0) a.unread += snap.messages.slice(idx + 1).filter((x) => x.role === 'assistant').length
+          const idx = summary.messages.findIndex((x) => x.messageId === seen)
+          if (idx >= 0) a.unread += summary.messages.slice(idx + 1).filter((x) => x.role === 'assistant').length
         }
       }
     }
     return m
-  }, [chatSnaps, chatSeen, cfg, tabOf])
+  }, [chatSummary, chatSeen, cfg, tabOf])
 
   // 审批后台通知：只在应用不聚焦时提示，按账号+工作项去重；不展示聊天正文
   const approvalNotifiedRef = useRef<Set<string>>(new Set())
   useEffect(() => {
     const activeKeys = new Set<string>()
-    for (const [id, snap] of Object.entries(chatSnaps)) {
-      if (!snap.available) continue
+    for (const [id, summary] of Object.entries(chatSummary)) {
+      if (!summary.available) continue
       const acc = cfg?.accounts[id]
       if (!acc) continue
-      for (const w of snap.active) {
-        if (w.kind !== 'approval') continue
-        const key = `${id}:${w.workId}`
+      for (const workId of summary.approvalWorks) {
+        const key = `${id}:${workId}`
         activeKeys.add(key)
         if (!approvalNotifiedRef.current.has(key)) {
           approvalNotifiedRef.current.add(key)
@@ -398,7 +398,7 @@ export function App(): React.JSX.Element {
       }
     }
     for (const key of [...approvalNotifiedRef.current]) if (!activeKeys.has(key)) approvalNotifiedRef.current.delete(key)
-  }, [chatSnaps, cfg])
+  }, [chatSummary, cfg])
 
   // 从总览/搜索跳到某个账号所在的分组
   const jumpToAccount = useCallback(
@@ -665,8 +665,8 @@ export function App(): React.JSX.Element {
                   usageFlash={usageFlash[a.id] ?? null}
                   onRefreshUsage={() => void refreshUsage(a.id)}
                   onChatSeen={markChatSeen}
-                  chatConnection={chatSnaps[a.id]?.connection ?? null}
-                  chatLoginRequired={chatNeedsLogin(chatSnaps[a.id])}
+                  chatConnection={(chatSummary[a.id]?.connection ?? null) as import('../../shared/chat').Connection | null}
+                  chatLoginRequired={!!chatSummary[a.id]?.loginRequired}
                 />
               ))}
             </div>
@@ -686,7 +686,7 @@ export function App(): React.JSX.Element {
           autoRefreshMin={cfg?.rules.usage.intervalMin ?? 0}
           onAutoRefreshMin={(n) => update((c) => (c.rules.usage.intervalMin = n))}
           accountCount={Object.keys(cfg?.accounts ?? {}).length}
-          metrics={pages.metrics}
+          metricsSnapshot={pages.metricsSnapshot}
           accounts={cfg?.accounts}
         />
         {updateState.phase !== 'idle' && (

@@ -406,6 +406,7 @@ export function AccountColumn(p: Props): React.JSX.Element {
         )}
       </header>
       {chatMode ? (
+        // 始终保留 ChatColumn 外壳与滚动容器，隐藏/视口外时内部消息、Markdown、图片、灯箱不渲染
         <ChatColumn
           account={a}
           visible={p.visible && p.onscreen}

@@ -217,11 +217,11 @@ body.dnd-active .webview-holder { pointer-events: none; } /* 拖拽时 webview �
 }
 
 /* ---------- 设置（macOS 风格：左侧菜单 + 分组卡片） ---------- */
+/* 遮罩只用半透明纯色：去掉全窗 backdrop-filter 模糊/饱和度，避免设置弹窗触发整窗离屏合成与高 GPU 足迹 */
 .set-mask {
-  position: fixed; inset: 0; z-index: 80; background: rgba(0,0,0,.22);
-  backdrop-filter: blur(3px) saturate(120%);
+  position: fixed; inset: 0; z-index: 80; background: rgba(0,0,0,.28);
   display: flex; align-items: center; justify-content: center;
-  -webkit-app-region: no-drag; animation: set-fade .12s ease-out;
+  -webkit-app-region: no-drag;
 }
 @keyframes set-fade { from { opacity: 0 } to { opacity: 1 } }
 .set-window {
@@ -360,7 +360,7 @@ body.dnd-active .webview-holder { pointer-events: none; } /* 拖拽时 webview �
   border-radius: 999px; padding: 3px 10px; font-size: 11.5px; font-weight: 600;
 }
 .chat-approval-btn:hover { background: rgba(212,121,28,.16); }
-.chat-list { flex: 1; min-height: 0; overflow-y: auto; padding: 14px 14px 10px; display: flex; flex-direction: column; gap: 10px; scroll-behavior: smooth; }
+.chat-list { flex: 1; min-height: 0; overflow-y: auto; padding: 14px 14px 10px; display: flex; flex-direction: column; gap: 10px; }
 .chat-msg-group { display: flex; flex-direction: column; gap: 2px; }
 .chat-time { align-self: center; padding: 6px 0 2px; font-size: 11px; color: var(--muted); }
 .chat-row { display: flex; width: 100%; }

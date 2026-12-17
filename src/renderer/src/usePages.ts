@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { AppConfig, ProcMetric } from '../../shared/types'
+import type { AppConfig, MetricsSnapshot } from '../../shared/types'
 import { registry } from './webviewRegistry'
 import { planPages, protectedPage } from './pagePolicy'
 import { effectiveViewMode } from '../../shared/chat'
@@ -9,7 +9,17 @@ export function usePages(cfg: AppConfig | null, dragging: boolean, refreshing: R
   const [visible, setVisible] = useState(new Set<string>())
   const [selected, select] = useState<string>()
   const [hiddenSince, setHidden] = useState<number | null>(null)
-  const [metrics, setMetrics] = useState<ProcMetric[]>([])
+  const [metricsSnapshot, setMetricsSnapshot] = useState<MetricsSnapshot>({
+    capturedAt: 0,
+    processes: [],
+    processCount: 0,
+    totalMemKB: 0,
+    totalMemMB: 0,
+    visibleChatColumns: 0,
+    onlineChatColumns: 0,
+    activeSubscriptions: 0,
+    trackedAccounts: 0
+  })
   const [snapshots, setSnapshots] = useState<Record<string, string>>({})
   const [tick, wake] = useState(0)
   const lastSeen = useRef(new Map<string, number>())
@@ -18,7 +28,7 @@ export function usePages(cfg: AppConfig | null, dragging: boolean, refreshing: R
   const eligible = useRef(new Set<string>())
   const nextLoad = useRef(0)
   const perf = cfg?.rules.perf
-  const pressure = !!perf?.budgetMB && metrics.reduce((n, m) => n + m.memMB, 0) > perf.budgetMB
+  const pressure = !!perf?.budgetMB && metricsSnapshot.totalMemMB > perf.budgetMB
   const observe = useCallback((id: string, shown: boolean) => {
     setVisible(old => {
       if (old.has(id) === shown) return old
@@ -34,7 +44,7 @@ export function usePages(cfg: AppConfig | null, dragging: boolean, refreshing: R
   const monitor = settingsOpen || !!perf?.budgetMB
   useEffect(() => {
     if (!monitor) return
-    const sample = async (): Promise<void> => setMetrics(await window.panel.metrics())
+    const sample = async (): Promise<void> => setMetricsSnapshot(await window.panel.metrics())
     void sample()
     const timer = setInterval(sample, 15000)
     return () => clearInterval(timer)
@@ -125,5 +135,5 @@ export function usePages(cfg: AppConfig | null, dragging: boolean, refreshing: R
       })
     })
   }
-  return { mounted, visible, observe, select, metrics, snapshots, capture, pressure, hiddenSince }
+  return { mounted, visible, observe, select, metrics: metricsSnapshot.processes, metricsSnapshot, snapshots, capture, pressure, hiddenSince }
 }

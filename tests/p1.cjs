@@ -1,6 +1,6 @@
 // P1 UI 回归：新版聊天列（气泡/胶囊输入框/发送按钮）、停止生成、草稿持久化
 // npm run build && node_modules/.bin/electron tests/p1.cjs （使用隔离数据目录与模拟通道）
-const { app, BrowserWindow, clipboard } = require('electron')
+const { app, BrowserWindow, clipboard, dialog } = require('electron')
 const { mkdtempSync, writeFileSync } = require('node:fs')
 const { join } = require('node:path')
 const { tmpdir } = require('node:os')
@@ -10,6 +10,10 @@ const assert = require('node:assert/strict')
 const path = mkdtempSync(join(tmpdir(), 'muse-p1-'))
 process.env.MUSE_PANEL_USER_DATA = path
 delete process.env.ELECTRON_RENDERER_URL
+
+const fixtureFile = join(path, 'tiny.png')
+writeFileSync(fixtureFile, Buffer.from('hello'))
+dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [fixtureFile] })
 
 writeFileSync(
   join(path, 'config.json'),
@@ -88,28 +92,17 @@ app.whenReady().then(async () => {
   assert.equal(await run(`!!document.querySelector('button[aria-label="状态总览"]')`), false, '状态总览按钮已删除')
   assert.equal(await run(`!!document.querySelector('.group-search .group-search-btn')`), true, '跨组搜索应移到分组顶部')
 
-  // 加号只打开本列文件选择，绝不切换到完整网页/创建 webview
-  const plusCheck = await run(`(() => {
-    const root = document.querySelector('${col}')
-    const input = root.querySelector('.chat-file-input')
-    if (!input) return { ok: false, reason: 'no-file-input' }
-    let clicked = false
-    const h = () => { clicked = true }
-    input.addEventListener('click', h)
-    root.querySelector('.chat-plus').click()
-    input.removeEventListener('click', h)
-    return { ok: clicked, webviews: document.querySelectorAll('webview').length, stillChat: !!document.querySelector('${col}') }
-  })()`)
-  assert.equal(plusCheck.ok, true, '点击加号应打开文件选择')
+  // 加号只调用主进程文件选择（界面不读文件内容、不创建 webview/不切走聊天列）
+  await run(`document.querySelector('${col} .chat-plus').click()`)
+  assert.ok(await waitFor(async () => await run(`document.querySelectorAll('${col} .chat-pending-chip').length === 1`), 3000), '点击加号应把主进程选中的文件加入待发送附件')
+  const plusCheck = await run(`(() => ({
+    webviews: document.querySelectorAll('webview').length,
+    stillChat: !!document.querySelector('${col}'),
+    hasFileInput: !!document.querySelector('${col} .chat-file-input')
+  }))()`)
   assert.equal(plusCheck.webviews, 0, '点击加号不得创建账号网页')
   assert.equal(plusCheck.stillChat, true, '点击加号不得切走轻量聊天列')
-
-  // 通过轻量附件接口加入图片附件 -> 显示待发送 chip -> 发送后进入消息气泡并清空 chip
-  const attachRes = await run(`window.panel.chat.attach('a0', { name: 'tiny.png', mime: 'image/png', size: 5, dataBase64: 'aGVsbG8=' })`)
-  assert.equal(attachRes.ok, true)
-  assert.equal(attachRes.snapshot.pendingAttachments.length, 1)
-  await wait(200)
-  assert.equal(await run(`document.querySelectorAll('${col} .chat-pending-chip').length`), 1, '应显示待发送附件 chip')
+  assert.equal(plusCheck.hasFileInput, false, '界面不应再持有 FileReader/file input，由主进程管理文件引用')
   await setText('带附件的消息')
   await run(`document.querySelector('${col} .chat-send').click()`)
   assert.ok(await waitFor(async () => await run(`document.querySelectorAll('${col} .chat-pending-chip').length === 0`), 3000), '发送成功后应清空待发送附件')

@@ -1,9 +1,11 @@
-import { useEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import type { Account } from '../../../shared/types'
 import { ATTACHMENT_LIMITS } from '../../../shared/chat'
 import type { AttachmentInfo, ChatSnapshot } from '../../../shared/chat'
 import { getDraft, setDraft } from '../chatDraft'
+import { chatStore } from '../chatStore'
+import { resourceCacheKey, getCachedText, getCachedImage, loadResourceText, loadResourceImage, clearAccountResourceCache } from '../resourceCache'
 
 interface Props {
   account: Account
@@ -84,14 +86,16 @@ function CopyButton({ text, label = '复制' }: { text: string; label?: string }
 function MarkdownCard({
   title,
   text,
-  extra
+  extra,
+  cardRef
 }: {
   title: string
   text: string
   extra?: React.ReactNode
+  cardRef?: React.Ref<HTMLDivElement>
 }): React.JSX.Element {
   return (
-    <div className="chat-md-card">
+    <div className="chat-md-card" ref={cardRef}>
       <div className="chat-md-head">
         <span className="chat-md-lang">{title}</span>
         <span className="chat-md-actions">
@@ -106,7 +110,7 @@ function MarkdownCard({
   )
 }
 
-function MessageBody({ text }: { text: string }): React.JSX.Element {
+const MessageBody = memo(function MessageBody({ text }: { text: string }): React.JSX.Element {
   const segments = text.split('```')
   if (segments.length === 1) {
     return (
@@ -130,7 +134,7 @@ function MessageBody({ text }: { text: string }): React.JSX.Element {
       })}
     </div>
   )
-}
+})
 
 const IconPlus = (): React.JSX.Element => (
   <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
@@ -185,112 +189,103 @@ const IconCheck = (): React.JSX.Element => (
 // ---------- 生成物资源预览/下载（图片 / Markdown / 文件） ----------
 type PreviewImage = { title: string; dataUrl: string }
 
-const resourceTextCache = new Map<string, string>()
-const resourceImageCache = new Map<string, { dataUrl: string; size: number }>()
-const RESOURCE_IMAGE_CACHE_MAX_BYTES = 64 * 1024 * 1024
-
-function cacheImage(key: string, dataUrl: string, size: number): void {
-  resourceImageCache.delete(key)
-  resourceImageCache.set(key, { dataUrl, size })
-  let total = 0
-  for (const v of resourceImageCache.values()) total += v.size
-  while (resourceImageCache.size > 24 || (total > RESOURCE_IMAGE_CACHE_MAX_BYTES && resourceImageCache.size > 1)) {
-    const first = resourceImageCache.keys().next().value
-    if (first == null) break
-    total -= resourceImageCache.get(first)?.size ?? 0
-    resourceImageCache.delete(first)
-  }
+function useNearViewport(rootMargin = '260px'): [(node: HTMLDivElement | null) => void, boolean] {
+  const [node, setNode] = useState<HTMLDivElement | null>(null)
+  const [near, setNear] = useState(false)
+  const setRef = useCallback((el: HTMLDivElement | null) => setNode(el), [])
+  useEffect(() => {
+    if (!node) {
+      setNear(false)
+      return
+    }
+    if (typeof IntersectionObserver === 'undefined') {
+      setNear(true)
+      return
+    }
+    const io = new IntersectionObserver(
+      (entries) => {
+        for (const e of entries) setNear(e.isIntersecting)
+      },
+      { rootMargin, threshold: 0 }
+    )
+    io.observe(node)
+    return () => io.disconnect()
+  }, [node, rootMargin])
+  return [setRef, near]
 }
 
 function useResourceText(
   accountId: string,
-  resourceId?: string
+  identity: string | undefined,
+  resourceId: string | undefined,
+  active: boolean
 ): { loading: boolean; text?: string; error?: string; retry: () => void } {
   const [nonce, setNonce] = useState(0)
+  const key = resourceId ? resourceCacheKey(accountId, identity, resourceId) : ''
   const [state, setState] = useState<{ loading: boolean; text?: string; error?: string }>(() => {
     if (!resourceId) return { loading: false }
-    const cached = resourceTextCache.get(`${accountId}:${resourceId}`)
-    return cached != null ? { loading: false, text: cached } : { loading: true }
+    const cached = getCachedText(key)
+    return cached != null ? { loading: false, text: cached } : { loading: false }
   })
   useEffect(() => {
-    if (!resourceId) return
-    const key = `${accountId}:${resourceId}`
-    if (nonce === 0) {
-      const cached = resourceTextCache.get(key)
-      if (cached != null) {
-        setState({ loading: false, text: cached })
-        return
-      }
+    if (!resourceId || !active) {
+      // 离开可视区域：释放组件内文本引用（缓存仍按预算保留），回来时再取
+      setState((prev) => (prev.loading || prev.text || prev.error ? { loading: false } : prev))
+      return
+    }
+    const cached = getCachedText(key)
+    if (cached != null) {
+      setState({ loading: false, text: cached })
+      return
     }
     let alive = true
     setState({ loading: true })
-    window.panel.chat
-      .resourceText(accountId, resourceId)
-      .then((r) => {
-        if (!alive) return
-        if (r.ok && typeof r.text === 'string') {
-          resourceTextCache.delete(key)
-          resourceTextCache.set(key, r.text)
-          while (resourceTextCache.size > 40) {
-            const first = resourceTextCache.keys().next().value
-            if (first == null) break
-            resourceTextCache.delete(first)
-          }
-          setState({ loading: false, text: r.text })
-        } else {
-          setState({ loading: false, error: r.error || '读取失败' })
-        }
-      })
-      .catch((e: unknown) => {
-        if (alive) setState({ loading: false, error: String((e as Error)?.message || e) })
-      })
+    void loadResourceText(accountId, resourceId, key).then((r) => {
+      if (!alive) return
+      if (r.ok) setState({ loading: false, text: r.text })
+      else setState({ loading: false, error: r.error })
+    })
     return () => {
       alive = false
     }
-  }, [accountId, resourceId, nonce])
+  }, [accountId, resourceId, key, active, nonce])
   return { ...state, retry: () => setNonce((n) => n + 1) }
 }
 
 function useResourceImage(
   accountId: string,
-  resourceId?: string
+  identity: string | undefined,
+  resourceId: string | undefined,
+  active: boolean
 ): { loading: boolean; dataUrl?: string; error?: string; retry: () => void } {
   const [nonce, setNonce] = useState(0)
+  const key = resourceId ? resourceCacheKey(accountId, identity, resourceId) : ''
   const [state, setState] = useState<{ loading: boolean; dataUrl?: string; error?: string }>(() => {
     if (!resourceId) return { loading: false }
-    const cached = resourceImageCache.get(`${accountId}:${resourceId}`)
-    return cached ? { loading: false, dataUrl: cached.dataUrl } : { loading: true }
+    const cached = getCachedImage(key)
+    return cached ? { loading: false, dataUrl: cached } : { loading: false }
   })
   useEffect(() => {
-    if (!resourceId) return
-    const key = `${accountId}:${resourceId}`
-    if (nonce === 0) {
-      const cached = resourceImageCache.get(key)
-      if (cached) {
-        setState({ loading: false, dataUrl: cached.dataUrl })
-        return
-      }
+    if (!resourceId || !active) {
+      setState((prev) => (prev.loading || prev.dataUrl || prev.error ? { loading: false } : prev))
+      return
+    }
+    const cached = getCachedImage(key)
+    if (cached) {
+      setState({ loading: false, dataUrl: cached })
+      return
     }
     let alive = true
     setState({ loading: true })
-    window.panel.chat
-      .resourceData(accountId, resourceId)
-      .then((r) => {
-        if (!alive) return
-        if (r.ok && r.dataUrl) {
-          cacheImage(key, r.dataUrl, r.size ?? r.dataUrl.length)
-          setState({ loading: false, dataUrl: r.dataUrl })
-        } else {
-          setState({ loading: false, error: r.error || '读取失败' })
-        }
-      })
-      .catch((e: unknown) => {
-        if (alive) setState({ loading: false, error: String((e as Error)?.message || e) })
-      })
+    void loadResourceImage(accountId, resourceId, key).then((r) => {
+      if (!alive) return
+      if (r.ok) setState({ loading: false, dataUrl: r.dataUrl })
+      else setState({ loading: false, error: r.error })
+    })
     return () => {
       alive = false
     }
-  }, [accountId, resourceId, nonce])
+  }, [accountId, resourceId, key, active, nonce])
   return { ...state, retry: () => setNonce((n) => n + 1) }
 }
 
@@ -316,19 +311,22 @@ function useResourceDownload(
 
 function AttachmentImageCard({
   accountId,
+  cacheIdentity,
   a,
   onPreview,
   onToast
 }: {
   accountId: string
+  cacheIdentity?: string
   a: AttachmentInfo
   onPreview?: (img: PreviewImage) => void
   onToast?: (text: string) => void
 }): React.JSX.Element {
-  const { loading, dataUrl, error, retry } = useResourceImage(accountId, a.resourceId)
+  const [cardRef, near] = useNearViewport()
+  const { loading, dataUrl, error, retry } = useResourceImage(accountId, cacheIdentity, a.resourceId, near)
   const { busy, download } = useResourceDownload(accountId, onToast)
   return (
-    <div className="chat-attach-image">
+    <div className="chat-attach-image" ref={cardRef}>
       {loading ? (
         <div className="chat-attach-imgload">
           <span className="chat-spinner" /> 图片加载中…
@@ -374,25 +372,28 @@ function AttachmentImageCard({
 
 function AttachmentMarkdownCard({
   accountId,
+  cacheIdentity,
   a,
   onToast
 }: {
   accountId: string
+  cacheIdentity?: string
   a: AttachmentInfo
   onToast?: (text: string) => void
 }): React.JSX.Element {
   const inline = !!a.text
-  const { loading, text, error, retry } = useResourceText(accountId, inline ? undefined : a.resourceId)
+  const [cardRef, near] = useNearViewport()
+  const { loading, text, error, retry } = useResourceText(accountId, cacheIdentity, inline ? undefined : a.resourceId, near)
   const { busy, download } = useResourceDownload(accountId, onToast)
   const downloadBtn = a.resourceId ? (
     <button className="chat-copy-btn" disabled={busy} onClick={() => download(a.resourceId)}>
       {busy ? '保存中…' : '下载'}
     </button>
   ) : null
-  if (inline && a.text) return <MarkdownCard title={a.title} text={a.text} extra={downloadBtn} />
+  if (inline && a.text) return <MarkdownCard title={a.title} text={a.text} extra={downloadBtn} cardRef={cardRef} />
   if (loading) {
     return (
-      <div className="chat-attach-card markdown">
+      <div className="chat-attach-card markdown" ref={cardRef}>
         <span className="chat-attach-icon">
           <IconFile />
         </span>
@@ -405,7 +406,7 @@ function AttachmentMarkdownCard({
   }
   if (error) {
     return (
-      <div className="chat-attach-card file">
+      <div className="chat-attach-card file" ref={cardRef}>
         <span className="chat-attach-icon">
           <IconFile />
         </span>
@@ -426,9 +427,9 @@ function AttachmentMarkdownCard({
       </div>
     )
   }
-  if (text != null) return <MarkdownCard title={a.title} text={text} extra={downloadBtn} />
+  if (text != null) return <MarkdownCard title={a.title} text={text} extra={downloadBtn} cardRef={cardRef} />
   return (
-    <div className="chat-attach-card markdown">
+    <div className="chat-attach-card markdown" ref={cardRef}>
       <span className="chat-attach-icon">
         <IconFile />
       </span>
@@ -550,6 +551,7 @@ function AttachmentGenericCard({
 
 function AttachmentCards({
   accountId,
+  cacheIdentity,
   items,
   hasAttachment,
   onOptionPick,
@@ -559,6 +561,7 @@ function AttachmentCards({
   sendLocked
 }: {
   accountId: string
+  cacheIdentity?: string
   items?: AttachmentInfo[]
   hasAttachment?: boolean
   onOptionPick?: (label: string) => void
@@ -573,11 +576,11 @@ function AttachmentCards({
         {items.map((a, i) => {
           const key = `${a.kind}-${a.title}-${a.resourceId ?? i}`
           if (a.kind === 'markdown') {
-            return <AttachmentMarkdownCard key={key} accountId={accountId} a={a} onToast={onToast} />
+            return <AttachmentMarkdownCard key={key} accountId={accountId} cacheIdentity={cacheIdentity} a={a} onToast={onToast} />
           }
           if (a.kind === 'image' && a.resourceId) {
             return (
-              <AttachmentImageCard key={key} accountId={accountId} a={a} onPreview={onPreviewImage} onToast={onToast} />
+              <AttachmentImageCard key={key} accountId={accountId} cacheIdentity={cacheIdentity} a={a} onPreview={onPreviewImage} onToast={onToast} />
             )
           }
           return (
@@ -599,14 +602,28 @@ function AttachmentCards({
   return <div className="chat-attach">含附件或内容（仅提示）</div>
 }
 
+interface ChatViewState {
+  scrollTop: number
+  follow: boolean
+  unread: number
+  olderVisibleCount: number
+  lastMessageId?: string
+}
+const chatViewStates = new Map<string, ChatViewState>()
+const MAX_OLDER_RENDER_STEP = 40
+
 export function ChatColumn({ account, visible, onSeen }: Props): React.JSX.Element {
-  const [snap, setSnap] = useState<ChatSnapshot | null>(null)
+  const subscribeSnap = useCallback((cb: () => void) => chatStore.subscribeAccount(account.id, () => cb()), [account.id])
+  const getSnap = useCallback(() => chatStore.getSnapshot(account.id), [account.id])
+  const snap = useSyncExternalStore(subscribeSnap, getSnap, () => null)
+  const setSnap = useCallback((s: ChatSnapshot) => { chatStore.seed(account.id, s) }, [account.id])
   const [draft, setDraftState] = useState(() => getDraft(account.id))
   const [sending, setSending] = useState(false)
   const [cancelling, setCancelling] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
   const [follow, setFollow] = useState(true)
   const [unread, setUnread] = useState(0)
+  const [olderVisibleCount, setOlderVisibleCount] = useState(40)
   const [sentFlash, setSentFlash] = useState<string | null>(null)
   const [loginPhase, setLoginPhase] = useState<'idle' | 'detecting' | 'opening'>('idle')
   const [reconnecting, setReconnecting] = useState(false)
@@ -623,8 +640,15 @@ export function ChatColumn({ account, visible, onSeen }: Props): React.JSX.Eleme
   const [toast, setToast] = useState<string | null>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
-  const fileRef = useRef<HTMLInputElement>(null)
   const followRef = useRef(true)
+  const unreadRef = useRef(0)
+  const scrollTopRef = useRef(0)
+  const olderVisibleRef = useRef(40)
+  const viewKeyRef = useRef('')
+  const initializedViewRef = useRef(false)
+  const wasVisibleRef = useRef(visible)
+  const lastMessageIdRef = useRef<string | undefined>(undefined)
+  const followRaf = useRef<number | null>(null)
   const prevCount = useRef(0)
   const prevOlder = useRef(0)
   const loadingOlder = useRef(false)
@@ -635,13 +659,6 @@ export function ChatColumn({ account, visible, onSeen }: Props): React.JSX.Eleme
   const lastMarkedSeenKey = useRef<string>('')
   const sessionsFetchedKey = useRef<string>('')
   const draftKeyRef = useRef<string>(account.id)
-
-  // 订阅主进程推来的快照（只接收本账号）
-  useEffect(() => {
-    return window.panel.chat.onSnapshot((id, s) => {
-      if (id === account.id) setSnap(s)
-    })
-  }, [account.id])
 
   // 可见性 → 订阅/暂停订阅；不可见时主进程只保留有进行中工作的接收状态
   useEffect(() => {
@@ -688,26 +705,174 @@ export function ChatColumn({ account, visible, onSeen }: Props): React.JSX.Eleme
   // 草稿按账号 + 会话隔离：切换会话时载入对应草稿（主会话沿用原账号键，兼容旧草稿）
   const activeConversationId = snap?.conversationId ?? 'main'
   const activeDraftKey = activeConversationId === 'main' ? account.id : `${account.id}::${activeConversationId}`
+  const viewKey = `${account.id}::${activeConversationId}`
+
+  // 隐藏列卸载渲染树后恢复滚动位置/跟随状态/未读数/已渲染旧历史数量（按账号+会话隔离）
+  const saveViewState = useCallback((key = viewKeyRef.current): void => {
+    if (!key) return
+    chatViewStates.set(key, {
+      scrollTop: scrollTopRef.current,
+      follow: followRef.current,
+      unread: unreadRef.current,
+      olderVisibleCount: olderVisibleRef.current,
+      ...(lastMessageIdRef.current ? { lastMessageId: lastMessageIdRef.current } : {})
+    })
+  }, [])
+  useEffect(() => {
+    if (viewKeyRef.current && viewKeyRef.current !== viewKey) saveViewState()
+    viewKeyRef.current = viewKey
+    initializedViewRef.current = false
+    prevCount.current = 0
+    prevOlder.current = 0
+    const saved = chatViewStates.get(viewKey)
+    if (saved) {
+      scrollTopRef.current = saved.scrollTop
+      followRef.current = saved.follow
+      unreadRef.current = saved.unread
+      olderVisibleRef.current = saved.olderVisibleCount || 40
+      lastMessageIdRef.current = saved.lastMessageId
+      setFollow(saved.follow)
+      setUnread(saved.unread)
+      setOlderVisibleCount(olderVisibleRef.current)
+    } else {
+      scrollTopRef.current = 0
+      followRef.current = true
+      unreadRef.current = 0
+      olderVisibleRef.current = 40
+      lastMessageIdRef.current = undefined
+      setFollow(true)
+      setUnread(0)
+      setOlderVisibleCount(40)
+    }
+    return () => {
+      saveViewState(viewKey)
+    }
+  }, [viewKey, saveViewState])
+
+  // 身份变化时让资源缓存按账号+身份隔离失效
+  const resourceIdentityRef = useRef(snap?.identity)
+  useEffect(() => {
+    if (resourceIdentityRef.current && snap?.identity && resourceIdentityRef.current !== snap.identity) {
+      clearAccountResourceCache(account.id)
+    }
+    resourceIdentityRef.current = snap?.identity
+  }, [snap?.identity, account.id])
+
+  // 端到端显示延迟：快照渲染帧后上报主进程用于统计
+  useEffect(() => {
+    if (!snap?.publishedAt) return
+    const raf = requestAnimationFrame(() => {
+      const ms = Date.now() - (snap.publishedAt ?? Date.now())
+      void window.panel.chat.reportLatency(ms).catch(() => {})
+    })
+    return () => cancelAnimationFrame(raf)
+  }, [snap])
   useEffect(() => {
     if (draftKeyRef.current === activeDraftKey) return
     draftKeyRef.current = activeDraftKey
     setDraftState(getDraft(activeDraftKey))
   }, [activeDraftKey])
 
-  // 新快照：底部时自动跟随输出，上翻历史时只累计新消息数
+  // 隐藏/水平视口外：保存滚动位置并清掉临时菜单；恢复可见时还原锚点与未读
   useEffect(() => {
-    const total = (snap?.messages.length ?? 0) + (snap?.subtasks.length ?? 0) + (snap?.local.length ?? 0)
-    const delta = total - prevCount.current
+    if (wasVisibleRef.current && !visible) {
+      saveViewState()
+      if (previewImage) setPreviewImage(null)
+      if (ctxMenu) setCtxMenu(null)
+    }
+    if (!visible) {
+      wasVisibleRef.current = false
+      return
+    }
+    if (!wasVisibleRef.current) {
+      wasVisibleRef.current = true
+      const saved = chatViewStates.get(viewKeyRef.current)
+      const m = snap?.messages ?? []
+      if (saved) {
+        if (!saved.follow && saved.lastMessageId) {
+          const idx = m.findIndex((x) => x.messageId === saved.lastMessageId)
+          if (idx >= 0) {
+            const extra = m.slice(idx + 1).filter((x) => x.role === 'assistant').length
+            if (extra > 0) {
+              const n = saved.unread + extra
+              unreadRef.current = n
+              setUnread(n)
+            }
+          }
+        }
+        const raf = requestAnimationFrame(() => {
+          const el = listRef.current
+          if (!el) return
+          if (saved.follow) el.scrollTop = el.scrollHeight
+          else el.scrollTop = Math.max(0, Math.min(saved.scrollTop, el.scrollHeight - el.clientHeight))
+        })
+        prevCount.current = (snap?.messages.length ?? 0) + (snap?.subtasks.length ?? 0) + (snap?.local.length ?? 0)
+        prevOlder.current = snap?.older.length ?? 0
+        return () => cancelAnimationFrame(raf)
+      }
+    }
+  }, [visible, snap, previewImage, ctxMenu, saveViewState])
+
+  // 新快照：底部时才跟随输出（合并到动画帧，配合去掉 smooth 滚动），上翻时只累计新消息数
+  useEffect(() => {
+    if (!snap || !visible) return
+    const total = (snap.messages.length ?? 0) + (snap.subtasks.length ?? 0) + (snap.local.length ?? 0)
+    const olderLen = snap.older.length ?? 0
+    const isFirst = !initializedViewRef.current
+    const delta = isFirst ? 0 : total - prevCount.current
     prevCount.current = total
-    const olderLen = snap?.older.length ?? 0
     const prepended = olderLen !== prevOlder.current
     prevOlder.current = olderLen
+    lastMessageIdRef.current = snap.messages.at(-1)?.messageId ?? lastMessageIdRef.current
+    if (isFirst) {
+      initializedViewRef.current = true
+      const saved = chatViewStates.get(viewKeyRef.current)
+      // 隐藏期间若有新助手消息且原本不在底部，恢复未读提示
+      if (saved && !saved.follow && saved.lastMessageId) {
+        const idx = snap.messages.findIndex((m) => m.messageId === saved.lastMessageId)
+        if (idx >= 0) {
+          const extra = snap.messages.slice(idx + 1).filter((m) => m.role === 'assistant').length
+          if (extra > 0) {
+            const n = saved.unread + extra
+            unreadRef.current = n
+            setUnread(n)
+          }
+        }
+      }
+      const raf = requestAnimationFrame(() => {
+        const el = listRef.current
+        if (!el) return
+        if (followRef.current) el.scrollTop = el.scrollHeight
+        else el.scrollTop = Math.max(0, Math.min(scrollTopRef.current, el.scrollHeight - el.clientHeight))
+      })
+      return () => cancelAnimationFrame(raf)
+    }
     if (prepended) return // 向上翻页自己保持位置，不当作新消息跟随
-    const el = listRef.current
-    if (!el) return
-    if (followRef.current) el.scrollTop = el.scrollHeight
-    else if (delta > 0) setUnread((n) => n + delta)
-  }, [snap])
+    if (followRef.current) {
+      if (followRaf.current == null) {
+        followRaf.current = requestAnimationFrame(() => {
+          followRaf.current = null
+          if (!visible || !followRef.current) return
+          const el = listRef.current
+          if (el) el.scrollTop = el.scrollHeight
+        })
+      }
+    } else if (delta > 0) {
+      const n = unreadRef.current + delta
+      unreadRef.current = n
+      setUnread(n)
+    }
+  }, [snap, visible])
+
+  useEffect(
+    () => () => {
+      if (followRaf.current != null) {
+        cancelAnimationFrame(followRaf.current)
+        followRaf.current = null
+      }
+    },
+    []
+  )
 
   const loginMissing = !!snap && !snap.available && isLoginRequiredReason(snap.reason)
 
@@ -1030,11 +1195,19 @@ export function ChatColumn({ account, visible, onSeen }: Props): React.JSX.Eleme
     const beforeTop = el?.scrollTop ?? 0
     try {
       const next = await window.panel.chat.older(account.id)
+      const oldLen = snap?.older.length ?? 0
+      const added = Math.max(0, (next.older?.length ?? 0) - oldLen)
+      setOlderVisibleCount((v) => {
+        const n = Math.min(300, v + Math.max(added, MAX_OLDER_RENDER_STEP))
+        olderVisibleRef.current = n
+        return n
+      })
       setSnap(next)
       requestAnimationFrame(() => {
         const cur = listRef.current
         if (!cur) return
         cur.scrollTop = cur.scrollHeight - beforeHeight + beforeTop
+        scrollTopRef.current = cur.scrollTop
       })
     } catch (e) {
       setActionError(String(e))
@@ -1045,54 +1218,40 @@ export function ChatColumn({ account, visible, onSeen }: Props): React.JSX.Eleme
 
   const onScroll = (): void => {
     const el = listRef.current
-    if (!el) return
+    if (!el || !visible) return
+    scrollTopRef.current = el.scrollTop
     const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 40
     followRef.current = atBottom
     setFollow(atBottom)
-    if (atBottom) setUnread(0)
+    if (atBottom) {
+      unreadRef.current = 0
+      setUnread(0)
+    }
+    saveViewState()
   }
 
   const scrollToBottom = (): void => {
     const el = listRef.current
     if (!el) return
     el.scrollTop = el.scrollHeight
+    scrollTopRef.current = el.scrollTop
     followRef.current = true
     setFollow(true)
+    unreadRef.current = 0
     setUnread(0)
+    saveViewState()
   }
 
-  const attachFiles = async (files: FileList | null): Promise<void> => {
-    if (!files?.length) return
+  const pickAttachments = async (): Promise<void> => {
+    if (sending) return
     setActionError(null)
-    for (const file of Array.from(files)) {
-      if (file.size > ATTACHMENT_LIMITS.maxSingleBytes) {
-        setActionError(
-          `「${file.name}」超过单个附件上限 ${Math.round(ATTACHMENT_LIMITS.maxSingleBytes / 1024 / 1024)}MB`
-        )
-        continue
-      }
-      try {
-        const dataUrl = await new Promise<string>((resolve, reject) => {
-          const fr = new FileReader()
-          fr.onload = () => resolve(String(fr.result ?? ''))
-          fr.onerror = () => reject(fr.error ?? new Error('读取文件失败'))
-          fr.readAsDataURL(file)
-        })
-        const idx = dataUrl.indexOf(',')
-        const dataBase64 = idx >= 0 ? dataUrl.slice(idx + 1) : dataUrl
-        const r = await window.panel.chat.attach(account.id, {
-          name: file.name,
-          mime: file.type || 'application/octet-stream',
-          size: file.size,
-          dataBase64
-        })
-        setSnap(r.snapshot)
-        if (!r.ok) setActionError(r.error ?? '添加附件失败')
-      } catch (e) {
-        setActionError(String(e))
-      }
+    try {
+      const r = await window.panel.chat.pickAttachments(account.id)
+      setSnap(r.snapshot)
+      if (!r.ok) setActionError(r.error ?? '添加附件失败')
+    } catch (e) {
+      setActionError(String(e))
     }
-    if (fileRef.current) fileRef.current.value = ''
   }
 
   const removeAttachment = async (id: string): Promise<void> => {
@@ -1224,6 +1383,26 @@ export function ChatColumn({ account, visible, onSeen }: Props): React.JSX.Eleme
       ? snap.sessions.filter((x) => !x.archived)
       : [{ sessionId: '', title: '主聊天', isPrimary: true, isThread: false, unreadCount: 0 }]
   const archivedSessions = snap?.sessions?.filter((x) => x.archived) ?? []
+  const olderAll = snap?.older ?? []
+  const visibleOlder = olderAll.length > olderVisibleCount ? olderAll.slice(olderAll.length - olderVisibleCount) : olderAll
+  const hiddenOlderCount = olderAll.length - visibleOlder.length
+
+  const showMoreLoadedOlder = (): void => {
+    const el = listRef.current
+    const beforeHeight = el?.scrollHeight ?? 0
+    const beforeTop = el?.scrollTop ?? 0
+    setOlderVisibleCount((v) => {
+      const n = Math.min(300, v + MAX_OLDER_RENDER_STEP)
+      olderVisibleRef.current = n
+      return n
+    })
+    requestAnimationFrame(() => {
+      const cur = listRef.current
+      if (!cur) return
+      cur.scrollTop = cur.scrollHeight - beforeHeight + beforeTop
+      scrollTopRef.current = cur.scrollTop
+    })
+  }
 
   return (
     <div className={`chat-col ${hasApproval ? 'has-approval' : ''}`} data-account={account.id}>
@@ -1485,17 +1664,25 @@ export function ChatColumn({ account, visible, onSeen }: Props): React.JSX.Eleme
             </div>
           )}
           <div className="chat-list" ref={listRef} onScroll={onScroll}>
+            {visible && (
+              <>
+            {hiddenOlderCount > 0 && (
+              <button className="chat-more" onClick={showMoreLoadedOlder}>
+                显示更早的已加载消息（还有 {hiddenOlderCount} 条）
+              </button>
+            )}
             {snap.hasMoreHistory && (
               <button className="chat-more" onClick={() => void loadOlder()}>
                 加载更早消息
               </button>
             )}
-            {snap.older.map((m) => (
+            {visibleOlder.map((m) => (
               <div key={m.messageId} className={`chat-row ${m.role} older`}>
                 <div className={`chat-msg ${m.role}`} onContextMenu={(e) => openMsgMenu(e, m.text)}>
                   <MessageBody text={m.text} />
                   <AttachmentCards
                     accountId={account.id}
+                    cacheIdentity={snap?.identity}
                     items={m.attachments}
                     hasAttachment={m.hasAttachment}
                     onOptionPick={(label) => void sendOption(label)}
@@ -1539,6 +1726,7 @@ export function ChatColumn({ account, visible, onSeen }: Props): React.JSX.Eleme
                       )}
                       <AttachmentCards
                     accountId={account.id}
+                    cacheIdentity={snap?.identity}
                     items={m.attachments}
                     hasAttachment={m.hasAttachment}
                     onOptionPick={(label) => void sendOption(label)}
@@ -1566,6 +1754,7 @@ export function ChatColumn({ account, visible, onSeen }: Props): React.JSX.Eleme
                     <MessageBody text={s.text} />
                     <AttachmentCards
                       accountId={account.id}
+                      cacheIdentity={snap?.identity}
                       items={s.attachments}
                       hasAttachment={!!s.attachments?.length}
                       onOptionPick={(label) => void sendOption(label)}
@@ -1614,13 +1803,15 @@ export function ChatColumn({ account, visible, onSeen }: Props): React.JSX.Eleme
                 </div>
               </div>
             )}
+              </>
+            )}
           </div>
           {!follow && (
             <button className="chat-unread" onClick={scrollToBottom}>
               {unread > 0 ? `${unread} 条新消息 ↓` : '回到底部 ↓'}
             </button>
           )}
-          {subtasks.length > 0 && (
+          {visible && subtasks.length > 0 && (
             <div className="chat-subtasks">
               <div className="chat-subtasks-title">子任务 / 工具进度（独立于主回复）</div>
               {subtasks.map((s) => (
@@ -1630,7 +1821,7 @@ export function ChatColumn({ account, visible, onSeen }: Props): React.JSX.Eleme
               ))}
             </div>
           )}
-          {snap.active.some((w) => w.kind === 'approval') && (
+          {visible && snap.active.some((w) => w.kind === 'approval') && (
             <div className="chat-active">
               {snap.active
                 .filter((w) => w.kind === 'approval')
@@ -1643,13 +1834,6 @@ export function ChatColumn({ account, visible, onSeen }: Props): React.JSX.Eleme
           )}
           {(actionError ?? snap.error) && <div className="chat-error">{actionError ?? snap.error}</div>}
           <div className="chat-composer">
-            <input
-              ref={fileRef}
-              className="chat-file-input"
-              type="file"
-              multiple
-              onChange={(e) => void attachFiles(e.target.files)}
-            />
             {(snap.pendingAttachments?.length ?? 0) > 0 && (
               <div className="chat-pending-attachments">
                 {snap.pendingAttachments!.map((a) => (
@@ -1672,7 +1856,7 @@ export function ChatColumn({ account, visible, onSeen }: Props): React.JSX.Eleme
                 className="chat-plus"
                 title={`添加图片或文件（单个 ≤${Math.round(ATTACHMENT_LIMITS.maxSingleBytes / 1024 / 1024)}MB，最多 ${ATTACHMENT_LIMITS.maxFiles} 个）`}
                 aria-label="添加附件"
-                onClick={() => fileRef.current?.click()}
+                onClick={() => void pickAttachments()}
               >
                 <IconPlus />
               </button>
@@ -1736,7 +1920,7 @@ export function ChatColumn({ account, visible, onSeen }: Props): React.JSX.Eleme
           </div>,
           document.body
         )}
-      {previewImage &&
+      {visible && previewImage &&
         createPortal(
           <div
             className="chat-lightbox"

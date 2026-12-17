@@ -16,6 +16,8 @@ import { batchSnapshots } from './batch.ts'
 import { ChatSession } from './session.ts'
 import { SimulatedChatTransport } from './simulated.ts'
 import type { IdentityStore } from './identityStore.ts'
+import { statSync } from 'node:fs'
+import type { ChatRuntimeStats } from '../../shared/types'
 
 export interface ChatSearchHit {
   accountId: string
@@ -51,7 +53,7 @@ interface Entry {
   visible: boolean
   error: string | null
   queue: Promise<unknown>
-  batch: { push(event: ChatEvent, value: ChatSnapshot): void; close(): void }
+  batch: SnapshotBatch
   disposed: boolean
   /** 向上加载的更早消息（不参与实时合并） */
   older: Message[]
@@ -68,14 +70,18 @@ interface Entry {
   conversationId: string
   /** 会话列表（主聊天 + 旁聊） */
   sessions?: ChatSessionInfo[]
+  /** 缺口/冲突后的自动核对进行中，避免重复排队 */
+  autoSyncing?: boolean
 }
 
 const MAX_OLDER = 300
 
 interface SnapshotBatch {
-  push(event: ChatEvent, value: ChatSnapshot): void
+  push(event: ChatEvent, value: ChatSnapshot | (() => ChatSnapshot)): void
   close(): void
 }
+
+import type { ChatPerfBucket, ChatPerfStats } from '../../shared/types'
 
 function errText(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
@@ -83,6 +89,9 @@ function errText(err: unknown): string {
 
 export class ChatManager {
   private entries = new Map<string, Entry>()
+  private perf = { events: 0, builds: 0, published: 0, bytes: 0, lastDisplay: null as number | null, maxDisplay: null as number | null }
+  private perfBuckets: ChatPerfBucket[] = []
+  private measureBytes = process.env.MUSE_PANEL_CHAT_STATS === '1'
   private transportInstance: { channel: 'simulated' | 'lightweight'; transport: ChatTransport } | null = null
   private opts: ChatManagerOptions
 
@@ -145,7 +154,14 @@ export class ChatManager {
     }
     const batch: SnapshotBatch = batchSnapshots<ChatSnapshot>(
       (snap) => {
-        if (!entry.disposed) this.opts.onSnapshot(accountId, snap)
+        if (entry.disposed) return
+        this.perf.published++
+        if (this.measureBytes) {
+          const bytes = Buffer.byteLength(JSON.stringify(snap), 'utf8')
+          this.perf.bytes += bytes
+          this.bumpBucket('bytes', bytes)
+        }
+        this.opts.onSnapshot(accountId, snap)
       },
       (err) => console.error('[chat] snapshot publish failed', errText(err))
     )
@@ -163,7 +179,40 @@ export class ChatManager {
     return run
   }
 
-  private build(accountId: string, entry: Entry | undefined): ChatSnapshot {
+  private bucket(sec = Math.floor(Date.now() / 1000)): ChatPerfBucket {
+    let b = this.perfBuckets.find((x) => x.sec === sec)
+    if (!b) {
+      b = { sec, events: 0, builds: 0, bytes: 0, displayMs: null }
+      this.perfBuckets.push(b)
+      if (this.perfBuckets.length > 12) this.perfBuckets.sort((a, c) => a.sec - c.sec).splice(0, this.perfBuckets.length - 12)
+    }
+    return b
+  }
+
+  private bumpBucket(kind: 'events' | 'builds' | 'bytes', n: number): void {
+    this.bucket()[kind] += n
+  }
+
+  recordDisplayLatency(ms: number): void {
+    if (!Number.isFinite(ms) || ms < 0 || ms > 60_000) return
+    this.perf.lastDisplay = Math.round(ms)
+    this.perf.maxDisplay = Math.max(this.perf.maxDisplay ?? 0, Math.round(ms))
+    const b = this.bucket()
+    b.displayMs = b.displayMs == null ? Math.round(ms) : Math.max(b.displayMs, Math.round(ms))
+  }
+
+  perfStats(): ChatPerfStats {
+    return {
+      totals: { ...this.perf },
+      buckets: this.perfBuckets.slice(-6).map((b) => ({ ...b })),
+      lastDisplayLatencyMs: this.perf.lastDisplay,
+      maxDisplayLatencyMs: this.perf.maxDisplay
+    }
+  }
+
+  private build(accountId: string, entry: Entry | undefined, includeOlder = true): ChatSnapshot {
+    this.perf.builds++
+    this.bumpBucket('builds', 1)
     if (!entry || !entry.session) {
       const snap = unavailableSnapshot(accountId, entry?.error || this.reason(accountId))
       if (entry?.identityStatus) snap.identityStatus = entry.identityStatus
@@ -197,8 +246,10 @@ export class ChatManager {
       error: entry.error ?? s.error ?? null,
       messages: view.main,
       subtasks: view.subtasks,
-      older,
+      older: includeOlder ? older : [],
+      olderIncluded: includeOlder,
       hasMoreHistory: entry.hasMoreHistory,
+      publishedAt: Date.now(),
       local: view.local.map((x) => ({ ...x, ...(x.attachments ? { attachments: x.attachments.map((a) => ({ ...a })) } : {}) })),
       pendingAttachments: [...entry.attachments.values()].map((a) => ({ ...a.info })),
       active: s.active.map((w) => ({ ...w })),
@@ -221,16 +272,34 @@ export class ChatManager {
     return this.build(accountId, this.entries.get(accountId))
   }
 
-  private publishEvent(entry: Entry, event: ChatEvent): void {
-    if (entry.disposed) return
-    entry.batch.push(event, this.build(entry.accountId, entry))
+  /** 运行态计数：给设置页区分进程数 / 可见列 / 在线与订阅数（不触发连接） */
+  stats(): ChatRuntimeStats {
+    let tracked = 0
+    let visible = 0
+    let online = 0
+    let subscribed = 0
+    for (const entry of this.entries.values()) {
+      if (entry.disposed) continue
+      tracked++
+      if (entry.visible) visible++
+      if (entry.session?.connection === 'online') online++
+      if (entry.stop) subscribed++
+    }
+    return { tracked, visible, online, subscribed }
   }
 
-  private publishNow(entry: Entry): void {
+  private publishEvent(entry: Entry, event: ChatEvent, includeOlder = event.event === 'history.synced'): void {
+    if (entry.disposed) return
+    this.perf.events++
+    this.bumpBucket('events', 1)
+    entry.batch.push(event, () => this.build(entry.accountId, entry, includeOlder))
+  }
+
+  private publishNow(entry: Entry, includeOlder = true): void {
     if (entry.disposed) return
     const b: Binding = entry.session?.binding ?? { accountId: entry.accountId, conversationId: 'main', epoch: 0 }
     const marker: ChatEvent = { ...b, seq: 0, event: 'connection.changed', state: entry.session?.connection ?? 'connecting' }
-    entry.batch.push(marker, this.build(entry.accountId, entry))
+    entry.batch.push(marker, () => this.build(entry.accountId, entry, includeOlder))
   }
 
   private localEvent(entry: Entry, payload: Payload): ChatEvent {
@@ -439,9 +508,19 @@ export class ChatManager {
       if (entry.attachments.size >= ATTACHMENT_LIMITS.maxFiles) return fail(`最多一次附加 ${ATTACHMENT_LIMITS.maxFiles} 个文件`)
       const name = String(input?.name ?? '').trim().slice(0, 200) || '附件'
       const mime = String(input?.mime ?? '').trim().slice(0, 120) || 'application/octet-stream'
-      const size = Number(input?.size) || 0
+      let size = Number(input?.size) || 0
       const data = typeof input?.dataBase64 === 'string' ? input.dataBase64 : ''
-      if (!data) return fail('附件内容为空')
+      const filePath = typeof input?.filePath === 'string' ? input.filePath : ''
+      if (!data && !filePath) return fail('附件内容为空')
+      if (filePath) {
+        try {
+          const st = statSync(filePath)
+          if (!st.isFile()) return fail('附件不是普通文件')
+          size = st.size
+        } catch {
+          return fail('附件文件不可读取')
+        }
+      } else if (!size) size = Math.floor((data.length * 3) / 4)
       if (size > ATTACHMENT_LIMITS.maxSingleBytes) {
         return fail(`单个附件上限 ${Math.round(ATTACHMENT_LIMITS.maxSingleBytes / 1024 / 1024)}MB`)
       }
@@ -451,7 +530,10 @@ export class ChatManager {
         return fail(`待发送附件总大小上限 ${Math.round(ATTACHMENT_LIMITS.maxTotalBytes / 1024 / 1024)}MB`)
       }
       const id = crypto.randomUUID()
-      entry.attachments.set(id, { info: { id, name, mime, size }, input: { name, mime, size, dataBase64: data } })
+      entry.attachments.set(id, {
+        info: { id, name, mime, size },
+        input: filePath ? { name, mime, size, filePath } : { name, mime, size, dataBase64: data }
+      })
       this.publishNow(entry)
       return { ok: true, snapshot: this.build(accountId, entry) }
     })
