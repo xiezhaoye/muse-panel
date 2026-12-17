@@ -647,3 +647,101 @@ test('只读模式 allowWake=false 连接失败不请求唤醒 VM', async () => 
   assert.ok(logs.includes('wake-disabled'))
   assert.equal(client.wakeRequests, 0)
 })
+
+// ---------- P1: 停止生成 / 心跳 / 设备标识持久化 / 附件元数据 ----------
+test('P1 停止生成、心跳与设备标识持久化', async () => {
+  const os = await import('node:os')
+  const fs = await import('node:fs')
+  const path = await import('node:path')
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'muse-lw-p1-'))
+  const store = path.join(dir, 'devices.json')
+  const hub = new MockGatewayHub()
+  const makeTransport = () =>
+    new LightweightChatTransport({
+      identityProvider: (id) => hub.identity(id),
+      createGateway: (id) => hub.createClient(id),
+      heartbeatMs: 25,
+      deviceStorePath: store,
+      log: () => {}
+    })
+  const t1 = makeTransport()
+  const b1 = await t1.bind('acc1')
+  t1.subscribe(b1, () => {})
+  await wait(80)
+  assert.ok(hub.pingRequests >= 1, '连接期间应发送心跳 /api/ping')
+  const cancelled = await t1.cancel(b1)
+  assert.equal(cancelled, true)
+  assert.equal(hub.cancelRequests?.length, 1)
+  assert.equal(hub.cancelRequests[0].body && Object.keys(hub.cancelRequests[0].body).length, 0)
+  t1.dispose()
+  assert.equal(t1.debugStats().timers, 0, 'dispose 后不应残留心跳/重连定时器')
+
+  // 设备标识持久化：同一账号跨 transport 复用，不同账号不同
+  const t2 = makeTransport()
+  const b2 = await t2.bind('acc1')
+  assert.equal(b2.accountId, 'acc1')
+  await t2.send(b2, {
+    accountId: 'acc1', conversationId: 'main', epoch: b2.epoch,
+    sendId: 'dev-s1', localId: 'local:dev-s1', text: '设备标识测试', phase: 'observed'
+  })
+  const firstNode = hub.streamRequests.at(-1).nodeId
+  assert.ok(firstNode)
+  t2.dispose()
+  const t3 = makeTransport()
+  const b3 = await t3.bind('acc1')
+  await t3.send(b3, {
+    accountId: 'acc1', conversationId: 'main', epoch: b3.epoch,
+    sendId: 'dev-s2', localId: 'local:dev-s2', text: '设备标识测试2', phase: 'observed'
+  })
+  const secondNode = hub.streamRequests.at(-1).nodeId
+  assert.equal(secondNode, firstNode, '同一账号 node_id 应持久复用')
+  const bOther = await t3.bind('acc2')
+  await t3.send(bOther, {
+    accountId: 'acc2', conversationId: 'main', epoch: bOther.epoch,
+    sendId: 'dev-s3', localId: 'local:dev-s3', text: '设备标识测试3', phase: 'observed'
+  })
+  assert.notEqual(hub.streamRequests.at(-1).nodeId, firstNode, '不同账号 node_id 应隔离')
+  t3.dispose()
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+test('P1 附件/卡片元数据：presentation 事件与历史 resources/presentations 提取', async () => {
+  const { hub, transport, manager } = setup()
+  await manager.setVisible('bob', true)
+  await wait(10)
+  hub.pushEvent('bob', 'delta.message_start', { message_id: 'm1', reply_to_message_id: 'u1' })
+  hub.pushEvent('bob', 'delta.text_append', { message_id: 'm1', text: '看这张图和文件' }, { seq: 2 })
+  hub.pushEvent('bob', 'delta.presentation', {
+    message_id: 'm1',
+    kind: 'image',
+    data: { type: 'image', title: '架构图.png', mime_type: 'image/png', size_bytes: 2048, url: 'https://cdn.example.com/a.png' }
+  })
+  await waitFor(() => {
+    const m = manager.snapshot('bob').messages.find((x) => x.messageId === 'm1')
+    return m?.attachments?.length === 1
+  })
+  const m1 = manager.snapshot('bob').messages.find((x) => x.messageId === 'm1')
+  assert.equal(m1.hasAttachment, true)
+  assert.deepEqual(m1.attachments[0], { kind: 'image', title: '架构图.png', mime: 'image/png', sizeBytes: 2048, host: 'cdn.example.com' })
+  assert.equal(m1.text, '看这张图和文件')
+
+  // 历史记录中的 resources / presentations
+  hub.setHistory('bob', [
+    historyEvent('message.user', 'u2', '带附件消息', 1, {}, {
+      resources: [{ kind: 'file', name: '报告.pdf', mime_type: 'application/pdf', size: 4096, url: 'https://files.example.com/r.pdf' }],
+      presentations: [{ type: 'card', title: '结果卡片' }]
+    }),
+    historyEvent('message.assistant', 'm1', '看这张图和文件', 2, {}, { reply_to_message_id: 'u1' })
+  ])
+  await manager.sync('bob')
+  const u2 = manager.snapshot('bob').messages.find((x) => x.messageId === 'u2')
+  assert.ok(u2)
+  assert.equal(u2.hasAttachment, true)
+  assert.equal(u2.attachments.length, 2)
+  assert.equal(u2.attachments[0].kind, 'file')
+  assert.equal(u2.attachments[0].title, '报告.pdf')
+  assert.equal(u2.attachments[1].kind, 'card')
+  assert.equal(u2.attachments[1].title, '结果卡片')
+  manager.dispose()
+  transport.dispose()
+})

@@ -43,6 +43,7 @@ const api = {
     subscribe: (id: string, visible: boolean): Promise<ChatSnapshot> => ipcRenderer.invoke('chat:subscribe', id, visible),
     send: (id: string, text: string, resendOf?: string): Promise<{ ok: boolean; error?: string; snapshot: ChatSnapshot }> =>
       ipcRenderer.invoke('chat:send', id, text, resendOf),
+    cancel: (id: string): Promise<{ ok: boolean; error?: string; snapshot: ChatSnapshot }> => ipcRenderer.invoke('chat:cancel', id),
     sync: (id: string): Promise<ChatSnapshot> => ipcRenderer.invoke('chat:sync', id),
     verify: (id: string, sendId: string): Promise<ChatSnapshot> => ipcRenderer.invoke('chat:verify', id, sendId),
     older: (id: string): Promise<ChatSnapshot> => ipcRenderer.invoke('chat:older', id),

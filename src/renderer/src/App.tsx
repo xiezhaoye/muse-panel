@@ -389,6 +389,29 @@ export function App(): React.JSX.Element {
     return m
   }, [chatSnaps, chatSeen, cfg, tabOf])
 
+  // 审批后台通知：只在应用不聚焦时提示，按账号+工作项去重；不展示聊天正文
+  const approvalNotifiedRef = useRef<Set<string>>(new Set())
+  useEffect(() => {
+    const activeKeys = new Set<string>()
+    for (const [id, snap] of Object.entries(chatSnaps)) {
+      if (!snap.available) continue
+      const acc = cfg?.accounts[id]
+      if (!acc) continue
+      for (const w of snap.active) {
+        if (w.kind !== 'approval') continue
+        const key = `${id}:${w.workId}`
+        activeKeys.add(key)
+        if (!approvalNotifiedRef.current.has(key)) {
+          approvalNotifiedRef.current.add(key)
+          if (document.hidden || !document.hasFocus()) {
+            window.panel.notify('等待审批', `「${acc.name}」有新的审批需要处理，请打开完整网页查看。`)
+          }
+        }
+      }
+    }
+    for (const key of [...approvalNotifiedRef.current]) if (!activeKeys.has(key)) approvalNotifiedRef.current.delete(key)
+  }, [chatSnaps, cfg])
+
   // 整组切换展示方式：有草稿/上传/生成中/待审批/未确认发送的账号默认跳过并说明原因
   const switchGroupView = useCallback(
     async (tabId: string, mode: 'chat' | 'web'): Promise<void> => {

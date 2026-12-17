@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { Account } from '../../../shared/types'
-import type { ChatSnapshot, LightChatRules } from '../../../shared/chat'
+import type { AttachmentInfo, ChatSnapshot, LightChatRules } from '../../../shared/chat'
 import { getDraft, setDraft } from '../chatDraft'
 
 interface Props {
@@ -8,6 +8,8 @@ interface Props {
   /** 所在列在可见分组内、在视口内且窗口未最小化 */
   visible: boolean
   lightChat: LightChatRules
+  /** 打开该账号的完整网页（审批、附件/卡片、上传等） */
+  onOpenWeb?: () => void
   /** 可见时上报已看到的最新消息（用于分组未读提醒） */
   onSeen?: (messageId: string) => void
 }
@@ -20,14 +22,161 @@ const CONNECTION_LABEL: Record<string, string> = {
   unknown: '状态未知'
 }
 
-export function ChatColumn({ account, visible, lightChat, onSeen }: Props): React.JSX.Element {
+const ATTACH_LABEL: Record<AttachmentInfo['kind'], string> = {
+  image: '图片',
+  file: '文件',
+  card: '卡片',
+  unknown: '附件'
+}
+
+const formatSize = (n?: number): string => {
+  if (!n || n <= 0) return ''
+  if (n < 1024) return `${n} B`
+  if (n < 1024 * 1024) return `${Math.round(n / 1024)} KB`
+  return `${(n / 1024 / 1024).toFixed(1)} MB`
+}
+
+const formatTime = (at: number): string => {
+  const d = new Date(at)
+  if (!Number.isFinite(d.getTime())) return ''
+  try {
+    return d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
+  } catch {
+    return ''
+  }
+}
+
+// 轻量正文渲染：只按文本处理，支持围栏代码块、行内代码和粗体；不执行/注入 HTML。
+function InlineText({ text }: { text: string }): React.JSX.Element {
+  const parts = text.split(/(\*\*[^*\n]+\*\*|`[^`\n]+`)/g)
+  return (
+    <>
+      {parts.map((p, i) => {
+        if (p.startsWith('**') && p.endsWith('**') && p.length > 4) return <strong key={i}>{p.slice(2, -2)}</strong>
+        if (p.startsWith('`') && p.endsWith('`') && p.length > 2) return <code key={i} className="chat-inline-code">{p.slice(1, -1)}</code>
+        return <span key={i}>{p}</span>
+      })}
+    </>
+  )
+}
+
+function MessageBody({ text }: { text: string }): React.JSX.Element {
+  const segments = text.split('```')
+  if (segments.length === 1) {
+    return (
+      <div className="chat-text">
+        <InlineText text={text} />
+      </div>
+    )
+  }
+  return (
+    <div className="chat-text">
+      {segments.map((seg, i) => {
+        if (i % 2 === 1) {
+          const body = seg.replace(/^[a-zA-Z0-9_+-]*\n/, '')
+          return (
+            <pre key={i} className="chat-code">
+              <code>{body}</code>
+            </pre>
+          )
+        }
+        return seg ? <InlineText key={i} text={seg} /> : null
+      })}
+    </div>
+  )
+}
+
+const IconPlus = (): React.JSX.Element => (
+  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+    <path d="M12 5v14M5 12h14" />
+  </svg>
+)
+const IconArrowUp = (): React.JSX.Element => (
+  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M12 19V5" />
+    <path d="m5.5 11.5 6.5-6.5 6.5 6.5" />
+  </svg>
+)
+const IconStop = (): React.JSX.Element => (
+  <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
+    <rect x="5" y="5" width="14" height="14" rx="2.5" />
+  </svg>
+)
+const IconImage = (): React.JSX.Element => (
+  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+    <rect x="3" y="4" width="18" height="16" rx="2.5" />
+    <circle cx="8.5" cy="9.5" r="1.5" />
+    <path d="m4 17 5-4.5 4 3.5 3-2.5 4 3.5" />
+  </svg>
+)
+const IconFile = (): React.JSX.Element => (
+  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M6 3h8l4 4v14H6z" />
+    <path d="M14 3v4h4" />
+  </svg>
+)
+const IconCard = (): React.JSX.Element => (
+  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+    <rect x="3" y="5" width="18" height="14" rx="2.5" />
+    <path d="M7 10h10M7 14h6" />
+  </svg>
+)
+
+function AttachmentCards({
+  items,
+  hasAttachment,
+  onOpenWeb
+}: {
+  items?: AttachmentInfo[]
+  hasAttachment?: boolean
+  onOpenWeb?: () => void
+}): React.JSX.Element | null {
+  if (items?.length) {
+    return (
+      <div className="chat-attachments">
+        {items.map((a, i) => (
+          <button
+            key={`${a.kind}-${a.title}-${i}`}
+            className={`chat-attach-card ${a.kind}`}
+            title="附件/卡片无法在轻量列完整渲染，点击在完整网页查看"
+            onClick={onOpenWeb}
+          >
+            <span className="chat-attach-icon">
+              {a.kind === 'image' ? <IconImage /> : a.kind === 'file' ? <IconFile /> : <IconCard />}
+            </span>
+            <span className="chat-attach-meta">
+              <span className="chat-attach-title">{a.title}</span>
+              <span className="chat-attach-sub">
+                {ATTACH_LABEL[a.kind]}
+                {a.mime ? ` · ${a.mime}` : ''}
+                {a.sizeBytes ? ` · ${formatSize(a.sizeBytes)}` : ''}
+                {a.host ? ` · ${a.host}` : ''}
+                {' · 在完整网页查看'}
+              </span>
+            </span>
+          </button>
+        ))}
+      </div>
+    )
+  }
+  if (!hasAttachment) return null
+  return (
+    <button className="chat-attach" title="附件/卡片无法在轻量列完整展示" onClick={onOpenWeb}>
+      含附件或卡片 · 在完整网页查看
+    </button>
+  )
+}
+
+export function ChatColumn({ account, visible, lightChat, onOpenWeb, onSeen }: Props): React.JSX.Element {
   const [snap, setSnap] = useState<ChatSnapshot | null>(null)
   const [draft, setDraftState] = useState(() => getDraft(account.id))
   const [sending, setSending] = useState(false)
+  const [cancelling, setCancelling] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
   const [follow, setFollow] = useState(true)
   const [unread, setUnread] = useState(0)
   const listRef = useRef<HTMLDivElement>(null)
+  const inputRef = useRef<HTMLTextAreaElement>(null)
   const followRef = useRef(true)
   const prevCount = useRef(0)
   const prevOlder = useRef(0)
@@ -68,6 +217,14 @@ export function ChatColumn({ account, visible, lightChat, onSeen }: Props): Reac
     },
     [account.id]
   )
+
+  // 输入框随内容自适应高度（上限 120px）
+  useEffect(() => {
+    const el = inputRef.current
+    if (!el) return
+    el.style.height = 'auto'
+    el.style.height = `${Math.min(el.scrollHeight, 120)}px`
+  }, [draft])
 
   const updateDraft = (text: string): void => {
     setDraftState(text)
@@ -154,6 +311,21 @@ export function ChatColumn({ account, visible, lightChat, onSeen }: Props): Reac
     }
   }
 
+  const cancelGeneration = async (): Promise<void> => {
+    if (cancelling) return
+    setActionError(null)
+    setCancelling(true)
+    try {
+      const r = await window.panel.chat.cancel(account.id)
+      setSnap(r.snapshot)
+      if (!r.ok) setActionError(r.error ?? '停止生成失败')
+    } catch (e) {
+      setActionError(String(e))
+    } finally {
+      setCancelling(false)
+    }
+  }
+
   const verify = async (sendId: string): Promise<void> => {
     setActionError(null)
     try {
@@ -194,9 +366,15 @@ export function ChatColumn({ account, visible, lightChat, onSeen }: Props): Reac
   const latestTurn = turnEntries.length ? turnEntries[turnEntries.length - 1][1] : null
   const conn = snap?.connection ? CONNECTION_LABEL[snap.connection] ?? snap.connection : '未连接'
   const busy = sending || local.some((s) => s.phase === 'observed' || s.phase === 'submitted')
+  const streaming =
+    messages.some((m) => m.role === 'assistant' && !m.ended) || subtasks.some((s) => !s.ended)
+  const hasApproval =
+    (snap?.active.some((w) => w.kind === 'approval') ?? false) ||
+    Object.values(snap?.turns ?? {}).includes('等待审批')
+  let lastShownAt = 0
 
   return (
-    <div className="chat-col" data-account={account.id}>
+    <div className={`chat-col ${hasApproval ? 'has-approval' : ''}`} data-account={account.id}>
       {snap?.simulated && <div className="chat-banner">模拟演练通道 · 非真实账号数据，不会发送到 Muse</div>}
       {!snap ? (
         <div className="chat-placeholder">正在连接轻量聊天…</div>
@@ -208,6 +386,11 @@ export function ChatColumn({ account, visible, lightChat, onSeen }: Props): Reac
         <div className="chat-placeholder">
           <p>{snap.reason ?? '轻量聊天不可用'}</p>
           <div className="chat-placeholder-actions">
+            {onOpenWeb && (
+              <button className="set-btn primary" onClick={onOpenWeb}>
+                打开完整网页
+              </button>
+            )}
             <button className="set-btn" onClick={() => void syncNow()}>
               重试
             </button>
@@ -223,6 +406,16 @@ export function ChatColumn({ account, visible, lightChat, onSeen }: Props): Reac
               同步历史
             </button>
           </div>
+          {hasApproval && (
+            <div className="chat-approval-bar">
+              <span>等待审批 · 需要到完整网页里处理</span>
+              {onOpenWeb && (
+                <button className="chat-approval-btn" onClick={onOpenWeb}>
+                  打开完整网页
+                </button>
+              )}
+            </div>
+          )}
           <div className="chat-list" ref={listRef} onScroll={onScroll}>
             {snap.hasMoreHistory && (
               <button className="chat-more" onClick={() => void loadOlder()}>
@@ -230,43 +423,57 @@ export function ChatColumn({ account, visible, lightChat, onSeen }: Props): Reac
               </button>
             )}
             {snap.older.map((m) => (
-              <div key={m.messageId} className={`chat-msg older ${m.role}`}>
-                <div className="chat-text">{m.text}</div>
-              </div>
-            ))}
-            {messages.map((m) => (
-              <div key={m.messageId} className={`chat-msg ${m.role}`}>
-                {m.role === 'assistant' && m.owner === '归属未确定' && <span className="chat-owner">归属未确定</span>}
-                <div className="chat-text">
-                  {m.text}
-                  {m.role === 'assistant' && !m.ended && <span className="chat-caret" />}
+              <div key={m.messageId} className={`chat-row ${m.role} older`}>
+                <div className={`chat-msg ${m.role}`}>
+                  <MessageBody text={m.text} />
+                  <AttachmentCards items={m.attachments} hasAttachment={m.hasAttachment} onOpenWeb={onOpenWeb} />
                 </div>
-                {m.hasAttachment && <div className="chat-attach">含附件或卡片（轻量列暂不渲染）</div>}
               </div>
             ))}
+            {messages.map((m) => {
+              const showTime = !!m.at && (!lastShownAt || m.at - lastShownAt > 10 * 60 * 1000)
+              if (m.at) lastShownAt = m.at
+              return (
+                <div key={m.messageId} className="chat-msg-group">
+                  {showTime && <div className="chat-time">{formatTime(m.at)}</div>}
+                  <div className={`chat-row ${m.role}`}>
+                    <div className={`chat-msg ${m.role}`}>
+                      {m.role === 'assistant' && m.owner === '归属未确定' && <span className="chat-owner">归属未确定</span>}
+                      <MessageBody text={m.text} />
+                      {m.role === 'assistant' && !m.ended && <span className="chat-caret" />}
+                      <AttachmentCards items={m.attachments} hasAttachment={m.hasAttachment} onOpenWeb={onOpenWeb} />
+                    </div>
+                  </div>
+                </div>
+              )
+            })}
             {local.map((s) => (
-              <div key={s.sendId} className="chat-msg user local">
-                <div className="chat-text">{s.text}</div>
-                <div className={`chat-send-state ${s.phase}`}>
-                  {s.phase === 'observed' && '发送中…'}
-                  {s.phase === 'submitted' && '已提交，待核对'}
-                  {s.phase === 'failed-before-submit' && '未提交（点击前失败）'}
-                  {s.phase === 'unknown' && '投递结果未知，不会自动重发'}
+              <div key={s.sendId} className="chat-msg-group">
+                <div className="chat-row user">
+                  <div className="chat-msg user local">
+                    <MessageBody text={s.text} />
+                    <div className={`chat-send-state ${s.phase}`}>
+                      {s.phase === 'observed' && '发送中…'}
+                      {s.phase === 'submitted' && '已提交，待核对'}
+                      {s.phase === 'failed-before-submit' && '未提交（点击前失败）'}
+                      {s.phase === 'unknown' && '投递结果未知，不会自动重发'}
+                    </div>
+                    {s.phase === 'unknown' && (
+                      <div className="chat-actions">
+                        <button className="chat-link" onClick={() => void verify(s.sendId)}>
+                          核对历史
+                        </button>
+                      </div>
+                    )}
+                    {s.phase === 'failed-before-submit' && (
+                      <div className="chat-actions">
+                        <button className="chat-link" disabled={sending} onClick={() => void resend(s.sendId, s.text)}>
+                          重新发送
+                        </button>
+                      </div>
+                    )}
+                  </div>
                 </div>
-                {s.phase === 'unknown' && (
-                  <div className="chat-actions">
-                    <button className="chat-link" onClick={() => void verify(s.sendId)}>
-                      核对历史
-                    </button>
-                  </div>
-                )}
-                {s.phase === 'failed-before-submit' && (
-                  <div className="chat-actions">
-                    <button className="chat-link" disabled={sending} onClick={() => void resend(s.sendId, s.text)}>
-                      重新发送
-                    </button>
-                  </div>
-                )}
               </div>
             ))}
             {messages.length === 0 && local.length === 0 && subtasks.length === 0 && (
@@ -290,34 +497,74 @@ export function ChatColumn({ account, visible, lightChat, onSeen }: Props): Reac
           )}
           {snap.active.length > 0 && (
             <div className="chat-active">
-              {snap.active.map((w) => (
-                <span key={`${w.turnId}:${w.workId}`} className={`chat-work ${w.kind}`}>
-                  {w.kind === 'approval' ? '等待审批（请到完整网页处理）' : w.kind === 'tool' ? '工具运行中' : '子任务运行中'}
-                </span>
-              ))}
+              {snap.active.map((w) =>
+                w.kind === 'approval' ? (
+                  <button
+                    key={`${w.turnId}:${w.workId}`}
+                    className="chat-work approval action"
+                    onClick={onOpenWeb}
+                    title="在完整网页里处理审批"
+                  >
+                    等待审批{onOpenWeb ? ' · 去处理' : ''}
+                  </button>
+                ) : (
+                  <span key={`${w.turnId}:${w.workId}`} className={`chat-work ${w.kind}`}>
+                    {w.kind === 'tool' ? '工具运行中' : '子任务运行中'}
+                  </span>
+                )
+              )}
             </div>
           )}
           {(actionError ?? snap.error) && <div className="chat-error">{actionError ?? snap.error}</div>}
-          <div className="chat-compose">
-            <textarea
-              className="chat-input"
-              rows={2}
-              value={draft}
-              placeholder={snap.simulated ? '输入消息（模拟演练，不会发到 Muse）' : '输入消息'}
-              spellCheck={false}
-              onChange={(e) => updateDraft(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-                  e.preventDefault()
-                  void submit()
-                }
-              }}
-            />
-            <div className="chat-compose-foot">
-              <span className="chat-hint">轻量通道</span>
-              <button className="set-btn primary chat-send" disabled={!draft.trim() || busy} onClick={() => void submit()}>
-                {sending ? '发送中…' : '发送'}
+          <div className="chat-composer">
+            <div className="chat-compose-pill">
+              <button
+                className="chat-plus"
+                title={onOpenWeb ? '上传附件/卡片（在完整网页中）' : '轻量列暂不支持上传附件'}
+                aria-label="附件"
+                onClick={() => {
+                  if (onOpenWeb) onOpenWeb()
+                  else setActionError('轻量列暂不支持上传附件，请到完整网页处理。')
+                }}
+              >
+                <IconPlus />
               </button>
+              <textarea
+                ref={inputRef}
+                className="chat-input"
+                rows={1}
+                value={draft}
+                placeholder={snap.simulated ? '输入消息（模拟演练，不会发到 Muse）' : '消息'}
+                spellCheck={false}
+                onChange={(e) => updateDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                    e.preventDefault()
+                    void submit()
+                  }
+                }}
+              />
+              {streaming ? (
+                <button
+                  className="chat-round-btn chat-stop"
+                  title="停止生成"
+                  aria-label="停止生成"
+                  disabled={cancelling}
+                  onClick={() => void cancelGeneration()}
+                >
+                  <IconStop />
+                </button>
+              ) : (
+                <button
+                  className="chat-round-btn chat-send"
+                  title="发送"
+                  aria-label="发送"
+                  disabled={!draft.trim() || busy}
+                  onClick={() => void submit()}
+                >
+                  <IconArrowUp />
+                </button>
+              )}
             </div>
           </div>
         </>

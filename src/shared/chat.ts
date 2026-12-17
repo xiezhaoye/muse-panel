@@ -35,6 +35,15 @@ export type Target = { accountId: string; conversationId: string }
 export type Binding = Target & { epoch: number; /** 服务端核对到的稳定身份（可选，旧模拟通道可不填） */ userId?: string }
 export type Connection = 'connecting' | 'online' | 'offline' | 'login-required' | 'unknown'
 
+export type AttachmentInfo = {
+  kind: 'image' | 'file' | 'card' | 'unknown'
+  title: string
+  mime?: string
+  sizeBytes?: number
+  /** 仅记录来源主机名，不在渲染层直接加载远程资源 */
+  host?: string
+}
+
 export type Message = {
   messageId: string // 服务端稳定 ID，本地气泡只用 Send.localId
   revision: number
@@ -47,8 +56,10 @@ export type Message = {
   executionId?: string
   userMessageId?: string
   sendId?: string // 仅可信的上游关联
-  /** 网页兼容通道：该消息带附件/卡片等复杂展示（轻量端只提示，不渲染） */
+  /** 该消息带附件/卡片等复杂展示 */
   hasAttachment?: boolean
+  /** 轻量附件/卡片元数据（只读元信息，不渲染原始 HTML/不直接加载远程资源） */
+  attachments?: AttachmentInfo[]
 }
 
 export type Send = Binding & {
@@ -81,6 +92,7 @@ export type Payload =
   | ({ event: 'message.start' } & Message)
   | ({ event: 'text.append' | 'text.replace'; text: string } & Change)
   | ({ event: 'message.end' } & Change)
+  | { event: 'attachment.changed'; messageId: string; revision: number; hasAttachment?: boolean; attachments?: AttachmentInfo[] }
   | ({ event: 'tool.changed'; running: boolean } & Work)
   | { event: 'approval.required'; turnId: string; workId: string }
   | { event: 'turn.end'; turnId: string }

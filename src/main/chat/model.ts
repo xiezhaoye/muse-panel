@@ -3,6 +3,7 @@ export type {
   Target,
   Binding,
   Connection,
+  AttachmentInfo,
   Message,
   Send,
   Work,
@@ -19,6 +20,8 @@ export interface ChatTransport {
   readHistory(binding: Binding, query: HistoryQuery): Promise<History>
   subscribe(binding: Binding, receive: (event: ChatEvent) => void): () => void
   send(binding: Binding, send: Send): Promise<string>
+  /** 停止当前生成（如支持）；返回是否已请求取消 */
+  cancel?(binding: Binding): Promise<boolean>
   verify(binding: Binding, sendId: string): Promise<string | undefined>
   /**
    * 主进程本机产生的载荷（如历史核对结果）：按通道序号分配 seq 并返回事件，

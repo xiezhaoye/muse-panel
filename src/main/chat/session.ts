@@ -254,6 +254,18 @@ export class ChatSession {
         if (!this.endedTurns.includes(e.turnId)) this.endedTurns.push(e.turnId)
         this.trim()
         return
+      case 'attachment.changed': {
+        const m = this.messages.find((row) => row.messageId === e.messageId)
+        if (!m) {
+          this.sync = 'overlap'
+          return
+        }
+        if (e.revision < m.revision) return
+        m.revision = e.revision
+        if (e.hasAttachment) m.hasAttachment = true
+        if (e.attachments) m.attachments = structuredClone(e.attachments)
+        return
+      }
     }
     if (this.sync) return
     const m = this.messages.find(row => row.messageId === e.messageId)

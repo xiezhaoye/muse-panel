@@ -11,6 +11,8 @@ interface Channel {
   online: boolean
   active: Work[]
   endedTurns: string[]
+  cancelledTurns: Set<string>
+  lastTurn?: { turnId: string; replyId: string; workId: string; ended: boolean }
 }
 
 const MAX_HISTORY = 60
@@ -52,7 +54,7 @@ export class SimulatedChatTransport implements ChatTransport {
       old?.listeners.clear()
       const epoch = (old?.binding.epoch ?? 0) + 1
       const binding: Binding = { accountId, conversationId: 'main', epoch }
-      this.channels.set(accountId, { binding, seq: 0, listeners: new Set(), online: true, active: [], endedTurns: [] })
+      this.channels.set(accountId, { binding, seq: 0, listeners: new Set(), online: true, active: [], endedTurns: [], cancelledTurns: new Set() })
       if (!this.histories.has(accountId)) {
         this.histories.set(accountId, [
           {
@@ -118,7 +120,9 @@ export class SimulatedChatTransport implements ChatTransport {
         parentId: p.parentId,
         executionId: p.executionId,
         userMessageId: p.userMessageId,
-        sendId: p.sendId
+        sendId: p.sendId,
+        hasAttachment: p.hasAttachment,
+        attachments: p.attachments ? structuredClone(p.attachments) : undefined
       }
       const existing = find(row.messageId)
       if (existing) Object.assign(existing, row)
@@ -130,6 +134,13 @@ export class SimulatedChatTransport implements ChatTransport {
         else if (p.event === 'text.replace') m.text = p.text.startsWith(m.text) ? m.text + p.text.slice(m.text.length) : p.text
         else m.ended = true
         m.revision = p.revision
+      }
+    } else if (p.event === 'attachment.changed') {
+      const m = find(p.messageId)
+      if (m) {
+        m.revision = p.revision
+        m.hasAttachment = p.hasAttachment ?? m.hasAttachment
+        if (p.attachments) m.attachments = structuredClone(p.attachments)
       }
     } else if (p.event === 'tool.changed') {
       c.active = c.active.filter(w => w.turnId !== p.turnId || w.workId !== p.workId)
@@ -201,6 +212,7 @@ export class SimulatedChatTransport implements ChatTransport {
         '\n\n这条回复只存在于本机模拟通道，没有发给 Muse。'
       ]
       const workId = `w-sim-${this.msgSeq}`
+      c.lastTurn = { turnId, replyId, workId, ended: false }
 
       // 立即创建空的助手占位消息，让「生成中」状态在提交后就成立
       this.emit(b, {
@@ -214,22 +226,44 @@ export class SimulatedChatTransport implements ChatTransport {
         turnId
       })
       this.schedule(c, 300, () => {
+        if (c.cancelledTurns.has(turnId)) return
         this.emit(b, { event: 'tool.changed', turnId, workId, kind: 'tool', running: true })
         this.emit(b, { event: 'text.append', messageId: replyId, revision: 2, turnId, text: chunks[0] })
       })
       this.schedule(c, 550, () => {
+        if (c.cancelledTurns.has(turnId)) return
         this.emit(b, { event: 'text.append', messageId: replyId, revision: 3, turnId, text: chunks[1] })
       })
       this.schedule(c, 800, () => {
+        if (c.cancelledTurns.has(turnId)) return
         this.emit(b, { event: 'text.append', messageId: replyId, revision: 4, turnId, text: chunks[2] })
       })
       this.schedule(c, 1050, () => {
+        if (c.cancelledTurns.has(turnId)) return
+        if (c.lastTurn?.turnId === turnId) c.lastTurn.ended = true
         this.emit(b, { event: 'tool.changed', turnId, workId, kind: 'tool', running: false })
         this.emit(b, { event: 'message.end', messageId: replyId, revision: 5, turnId })
         this.emit(b, { event: 'turn.end', turnId })
       })
       return send.sendId
     })
+  }
+
+  async cancel(b: Binding): Promise<boolean> {
+    const c = this.channel(b)
+    const t = c.lastTurn
+    if (!t || t.ended) return false
+    c.cancelledTurns.add(t.turnId)
+    t.ended = true
+    c.active = c.active.filter((w) => w.turnId !== t.turnId)
+    this.emit(b, { event: 'tool.changed', turnId: t.turnId, workId: t.workId, kind: 'tool', running: false })
+    const rows = this.histories.get(b.accountId) ?? []
+    const m = rows.find((x) => x.messageId === t.replyId)
+    if (m && !m.ended) {
+      this.emit(b, { event: 'message.end', messageId: t.replyId, revision: m.revision + 1, turnId: t.turnId })
+    }
+    this.emit(b, { event: 'turn.end', turnId: t.turnId })
+    return true
   }
 
   verify(b: Binding, sendId: string): Promise<string | undefined> {

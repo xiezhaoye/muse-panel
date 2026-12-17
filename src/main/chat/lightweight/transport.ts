@@ -1,6 +1,8 @@
 // 真实轻量通道：直接与 Muse 私有网关（wss://hatch.metaaivm.com/v1/noise）通信，
 // 不加载任何账号网页 / BrowserWindow。协议经逆向验证（Noise XX + protobuf 帧 + HTTP-over-Noise）。
-import type { Binding, ChatEvent, ChatTransport, History, HistoryQuery, Message, Payload, Send, Work } from '../model.ts'
+import { readFileSync, writeFileSync, mkdirSync, chmodSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import type { AttachmentInfo, Binding, ChatEvent, ChatTransport, History, HistoryQuery, Message, Payload, Send, Work } from '../model.ts'
 import { GatewayClient, type GatewayFetch, type HttpRequestInit, type HttpResult } from './gateway.ts'
 
 const logClean = (kind: string, extra?: Record<string, unknown>): void => {
@@ -9,6 +11,8 @@ const logClean = (kind: string, extra?: Record<string, unknown>): void => {
 
 let electronSessionP: Promise<typeof import('electron').session> | null = null
 const electronSession = () => (electronSessionP ??= import('electron').then((m) => m.session))
+let electronAppP: Promise<typeof import('electron').app> | null = null
+const electronApp = () => (electronAppP ??= import('electron').then((m) => m.app))
 
 const cleanText = (s: unknown): string => (typeof s === 'string' ? s.replace(/\r\n/g, '\n').trim() : '')
 const rawText = (s: unknown): string => (typeof s === 'string' ? s.replace(/\r\n/g, '\n') : '')
@@ -34,6 +38,75 @@ function parseJson(text: string): Record<string, unknown> | null {
   }
 }
 
+function normalizeAttachment(raw: unknown, fallbackType?: string): AttachmentInfo | null {
+  const o = obj(raw)
+  if (!o) return null
+  const rawType =
+    str(o.type) ?? str(o.kind) ?? str(o.content_type) ?? str(o.contentType) ?? str(o.mime_type) ?? str(o.mimeType) ?? fallbackType
+  const mime = str(o.mime_type) ?? str(o.mimeType) ?? str(o.content_type) ?? str(o.contentType) ?? str(o.mime)
+  const t = (rawType ?? '').toLowerCase()
+  const m = (mime ?? '').toLowerCase()
+  let kind: AttachmentInfo['kind'] = 'card'
+  if (m.startsWith('image/') || t.includes('image') || t === 'photo' || t === 'picture') kind = 'image'
+  else if (
+    m.startsWith('audio/') || m.startsWith('video/') || m === 'application/pdf' ||
+    t.includes('file') || t.includes('pdf') || t.includes('document') || t.includes('audio') || t.includes('video') || t.includes('archive')
+  ) kind = 'file'
+  else if (t.includes('card') || t.includes('presentation') || t.includes('widget') || t.includes('artifact') || t.includes('link')) kind = 'card'
+  else if (!rawType && !mime && !str(o.title) && !str(o.name)) return null
+  const title =
+    str(o.title) ?? str(o.name) ?? str(o.filename) ?? str(o.file_name) ?? str(o.label) ?? str(o.alt) ??
+    str(o.caption) ?? str(o.description) ?? (kind === 'image' ? '图片' : kind === 'file' ? '文件' : '卡片')
+  const url = str(o.url) ?? str(o.preview_url) ?? str(o.previewUrl) ?? str(o.thumbnail_url) ?? str(o.thumbnailUrl) ?? str(o.download_url)
+  let host: string | undefined
+  if (url) {
+    try {
+      host = new URL(url).host
+    } catch {}
+  }
+  const sizeBytes = num(o.size_bytes) ?? num(o.sizeBytes) ?? num(o.size)
+  return { kind, title, ...(mime ? { mime } : {}), ...(sizeBytes != null ? { sizeBytes } : {}), ...(host ? { host } : {}) }
+}
+
+function attachmentsFrom(records: Array<Record<string, unknown> | undefined>, fallbackType?: string): AttachmentInfo[] {
+  const out: AttachmentInfo[] = []
+  const seen = new Set<string>()
+  const add = (raw: unknown, fb?: string): void => {
+    const a = normalizeAttachment(raw, fb)
+    if (!a) return
+    const key = `${a.kind}|${a.title}|${a.mime ?? ''}`
+    if (seen.has(key)) return
+    seen.add(key)
+    out.push(a)
+  }
+  for (const r of records) {
+    if (!r) continue
+    for (const key of ['resources', 'presentations', 'attachments', 'widgets']) {
+      const arr = r[key]
+      if (Array.isArray(arr)) for (const item of arr) add(item, fallbackType)
+    }
+  }
+  return out.slice(0, 8)
+}
+
+function presentationAttachments(payload: Record<string, unknown>): AttachmentInfo[] {
+  const data = obj(payload.data) ?? obj(payload.presentation)
+  const fb = str(payload.kind) ?? str(payload.type)
+  if (data) {
+    const nested = attachmentsFrom([data], fb)
+    if (nested.length) return nested
+    const one = normalizeAttachment(data, fb)
+    return one ? [one] : []
+  }
+  if (fb && !['start_call', 'end_call'].includes(fb)) {
+    const nested = attachmentsFrom([payload], fb)
+    if (nested.length) return nested
+    const one = normalizeAttachment(payload, fb)
+    return one ? [one] : []
+  }
+  return []
+}
+
 /** #6：各缓存条数/字节硬上限，达到后按最旧可用项淘汰。 */
 export const CACHE_LIMITS = {
   recs: 200,
@@ -54,6 +127,7 @@ interface Rec {
   parentId?: string
   at: number
   hasAttachment?: boolean
+  attachments?: AttachmentInfo[]
   sendId?: string
   /** #2：本地记录版本（内部单调计数），用于判断异步历史响应是否已过期 */
   version: number
@@ -121,6 +195,8 @@ interface State {
   client: GatewayLike | null
   generation: number
   reconnectTimer: ReturnType<typeof setTimeout> | null
+  heartbeatTimer: ReturnType<typeof setInterval> | null
+  pingInFlight: boolean
   disposed: boolean
   connected: boolean
   blockedReason: string | null
@@ -158,6 +234,12 @@ export interface LightweightChatTransportOptions {
   createGateway?: (accountId: string, opts: { fetchJson: GatewayFetch; log: (kind: string, extra?: Record<string, unknown>) => void }) => GatewayLike
   /** 登录身份核对；默认调用站点 /api/auth/check 取真实 viewer_id */
   identityProvider?: (accountId: string) => Promise<Identity>
+  /** 连接心跳间隔（ms，默认 25000；设为 0 关闭，测试可调短） */
+  heartbeatMs?: number
+  /** 持久设备标识 node_id；测试可注入，默认存 Electron userData/lightweight-devices.json */
+  deviceIdFactory?: (accountId: string) => Promise<string> | string
+  /** 测试用设备标识存储路径（省略时使用 Electron userData） */
+  deviceStorePath?: string
 }
 
 export class LightweightChatTransport implements ChatTransport {
@@ -245,11 +327,41 @@ export class LightweightChatTransport implements ChatTransport {
     return new GatewayClient({ fetchJson, log, allowWake: this.opts.allowWake, connectDelaysMs: this.opts.connectDelaysMs })
   }
 
+  private async deviceIdFor(accountId: string): Promise<string> {
+    if (this.opts.deviceIdFactory) {
+      const id = str(await this.opts.deviceIdFactory(accountId))
+      if (id) return id
+    }
+    try {
+      const storePath =
+        this.opts.deviceStorePath ?? join((await electronApp()).getPath('userData'), 'lightweight-devices.json')
+      let map: Record<string, string> = {}
+      try {
+        const raw = JSON.parse(readFileSync(storePath, 'utf8')) as unknown
+        if (raw && typeof raw === 'object' && !Array.isArray(raw)) map = raw as Record<string, string>
+      } catch {}
+      const existing = str(map[accountId])
+      if (existing) return existing
+      const id = crypto.randomUUID()
+      map[accountId] = id
+      mkdirSync(dirname(storePath), { recursive: true })
+      writeFileSync(storePath, JSON.stringify(map, null, 2), { mode: 0o600 })
+      try {
+        chmodSync(storePath, 0o600)
+      } catch {}
+      return id
+    } catch (e) {
+      this.log(accountId, 'device-id-fallback', { err: String(e instanceof Error ? e.message : e).slice(0, 100) })
+      return crypto.randomUUID()
+    }
+  }
+
   async bind(accountId: string): Promise<Binding & { userId: string }> {
     this.closeAccount(accountId)
     const epoch = (this.epochs.get(accountId) ?? 0) + 1
     this.epochs.set(accountId, epoch)
     const identity = await this.identityFor(accountId)
+    const deviceId = await this.deviceIdFor(accountId)
     const binding: Binding = {
       accountId,
       conversationId: identity.conversationId ?? 'main',
@@ -265,6 +377,8 @@ export class LightweightChatTransport implements ChatTransport {
       client: null,
       generation: 0,
       reconnectTimer: null,
+      heartbeatTimer: null,
+      pingInFlight: false,
       disposed: false,
       connected: false,
       blockedReason: null,
@@ -278,7 +392,7 @@ export class LightweightChatTransport implements ChatTransport {
       approvals: new Map(),
       activeTools: new Map(),
       turnEnded: new Set(),
-      deviceId: crypto.randomUUID(),
+      deviceId,
       lastAssistantTurn: null,
       transcriptRevision: null,
       subscriptionSessionId: null,
@@ -326,7 +440,38 @@ export class LightweightChatTransport implements ChatTransport {
     st.subBufBytes = 0
   }
 
+  private stopHeartbeat(st: State): void {
+    if (st.heartbeatTimer) clearInterval(st.heartbeatTimer)
+    st.heartbeatTimer = null
+    st.pingInFlight = false
+  }
+
+  private startHeartbeat(st: State): void {
+    this.stopHeartbeat(st)
+    const ms = this.opts.heartbeatMs ?? 25000
+    if (!(ms > 0)) return
+    const timer = setInterval(() => {
+      if (st.disposed || !st.connected || !st.client || st.pingInFlight) return
+      const client = st.client
+      st.pingInFlight = true
+      void client
+        .http({ verb: 'POST', path: '/api/ping', body: {}, timeoutMs: 8000 })
+        .then((r) => {
+          if (r.status < 200 || r.status >= 300) this.log(st.accountId, 'ping-failed', { status: r.status })
+        })
+        .catch((e) => {
+          this.log(st.accountId, 'ping-failed', { err: String(e instanceof Error ? e.message : e).slice(0, 80) })
+        })
+        .finally(() => {
+          st.pingInFlight = false
+        })
+    }, ms)
+    ;(timer as unknown as { unref?: () => void }).unref?.()
+    st.heartbeatTimer = timer
+  }
+
   private dropClient(st: State): void {
+    this.stopHeartbeat(st)
     const client = st.client
     st.client = null
     st.connected = false
@@ -397,11 +542,13 @@ export class LightweightChatTransport implements ChatTransport {
       throw new Error('STALE_BINDING')
     }
     st.connected = true
+    this.startHeartbeat(st)
     this.emit(st, { event: 'connection.changed', state: 'online' })
   }
 
   private onDisconnected(st: State, gen: number): void {
     if (st.disposed || st.generation !== gen) return
+    this.stopHeartbeat(st)
     const client = st.client
     st.client = null
     st.connected = false
@@ -566,7 +713,8 @@ export class LightweightChatTransport implements ChatTransport {
         {
           const id = str(payload.message_id)
           const r = id ? st.recs.get(id) : undefined
-          if (r) r.hasAttachment = true
+          const list = presentationAttachments(payload)
+          if (r) this.mergeAttachments(st, r, list)
         }
         break
       case 'approvals.snapshot':
@@ -735,6 +883,33 @@ export class LightweightChatTransport implements ChatTransport {
     this.emit(st, { event: 'send.verified', sendId, messageId })
   }
 
+  private mergeAttachments(st: State, rec: Rec, list: AttachmentInfo[], emitEvent = true): void {
+    if (!list.length) return
+    const existing = rec.attachments ?? []
+    const seen = new Set(existing.map((a) => `${a.kind}|${a.title}|${a.mime ?? ''}`))
+    const merged = [...existing]
+    for (const a of list) {
+      const key = `${a.kind}|${a.title}|${a.mime ?? ''}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      merged.push(a)
+    }
+    rec.hasAttachment = true
+    if (merged.length === existing.length) return
+    rec.attachments = merged.slice(0, 8)
+    rec.revision++
+    rec.version = this.nextClock(st)
+    if (emitEvent) {
+      this.emit(st, {
+        event: 'attachment.changed',
+        messageId: rec.messageId,
+        revision: rec.revision,
+        hasAttachment: true,
+        attachments: rec.attachments
+      })
+    }
+  }
+
   private upsertUser(
     st: State,
     messageId: string,
@@ -743,7 +918,8 @@ export class LightweightChatTransport implements ChatTransport {
     seqHint: number | undefined,
     hasAttachment: boolean | undefined,
     explicitTrack?: PendingSend | UnresolvedSend,
-    payload?: Record<string, unknown>
+    payload?: Record<string, unknown>,
+    attachments?: AttachmentInfo[]
   ): Rec {
     if (seqHint != null) {
       st.seqByMessage.set(messageId, seqHint)
@@ -773,7 +949,7 @@ export class LightweightChatTransport implements ChatTransport {
         at,
         version: this.nextClock(st),
         ...(sendId ? { sendId } : {}),
-        ...(hasAttachment ? { hasAttachment } : {})
+        ...(attachments?.length ? { attachments, hasAttachment: true } : hasAttachment ? { hasAttachment } : {})
       }
       st.recs.set(messageId, rec)
       this.trimRecs(st)
@@ -786,13 +962,17 @@ export class LightweightChatTransport implements ChatTransport {
         text,
         ended: true,
         ...(sendId ? { sendId } : {}),
-        ...(hasAttachment ? { hasAttachment } : {})
+        ...(rec.hasAttachment ? { hasAttachment: true } : {}),
+        ...(rec.attachments ? { attachments: rec.attachments } : {})
       })
-    } else if (rec.text !== text) {
-      rec.text = text
-      rec.revision++
-      rec.version = this.nextClock(st)
-      this.emit(st, { event: 'text.replace', messageId, revision: rec.revision, text })
+    } else {
+      if (rec.text !== text) {
+        rec.text = text
+        rec.revision++
+        rec.version = this.nextClock(st)
+        this.emit(st, { event: 'text.replace', messageId, revision: rec.revision, text })
+      }
+      if (attachments?.length) this.mergeAttachments(st, rec, attachments)
     }
     return rec
   }
@@ -806,7 +986,8 @@ export class LightweightChatTransport implements ChatTransport {
       (Array.isArray(payload.resources) && payload.resources.length > 0) ||
       (Array.isArray(payload.presentations) && payload.presentations.length > 0)
     const explicit = this.findTrackByExplicit(st, payload, raw, text)
-    this.upsertUser(st, messageId, text, at, num(payload.seq), hasAtt || undefined, explicit, payload)
+    const attachments = attachmentsFrom([payload, raw])
+    this.upsertUser(st, messageId, text, at, num(payload.seq), hasAtt || attachments.length > 0 || undefined, explicit, payload, attachments)
   }
 
   private isSubtaskPayload(payload: Record<string, unknown>): boolean {
@@ -844,7 +1025,8 @@ export class LightweightChatTransport implements ChatTransport {
     role: 'assistant' | 'subtask' = 'assistant',
     turnId?: string,
     hasAttachment?: boolean,
-    parentId?: string
+    parentId?: string,
+    attachments?: AttachmentInfo[]
   ): Rec {
     let rec = st.recs.get(messageId)
     if (rec) return rec
@@ -858,7 +1040,7 @@ export class LightweightChatTransport implements ChatTransport {
       parentId,
       at,
       version: this.nextClock(st),
-      ...(hasAttachment ? { hasAttachment } : {})
+      ...(attachments?.length ? { attachments, hasAttachment: true } : hasAttachment ? { hasAttachment } : {})
     }
     st.recs.set(messageId, rec)
     if (role !== 'subtask') st.lastAssistantTurn = rec.turnId ?? messageId
@@ -873,7 +1055,8 @@ export class LightweightChatTransport implements ChatTransport {
       ended: false,
       turnId: rec.turnId ?? messageId,
       ...(parentId ? { parentId } : {}),
-      ...(hasAttachment ? { hasAttachment } : {})
+      ...(rec.hasAttachment ? { hasAttachment: true } : {}),
+      ...(rec.attachments ? { attachments: rec.attachments } : {})
     })
     return rec
   }
@@ -920,9 +1103,8 @@ export class LightweightChatTransport implements ChatTransport {
     const text = cleanText(payload.display_text ?? payload.content)
     const at = num(payload.occurred_at_ms) ?? num(payload.display_text_updated_at_ms) ?? ts
     const ready = payload.display_text_ready !== false
-    const hasAtt =
-      (Array.isArray(payload.presentations) && payload.presentations.length > 0) ||
-      (Array.isArray(payload.resources) && payload.resources.length > 0)
+    const attachments = attachmentsFrom([payload])
+    const hasAtt = attachments.length > 0
     const role = this.roleFor(st, payload, messageId)
     const turnId = this.turnIdFor(st, payload, messageId)
     if (num(payload.seq) != null) {
@@ -940,7 +1122,7 @@ export class LightweightChatTransport implements ChatTransport {
         turnId,
         at,
         version: this.nextClock(st),
-        ...(hasAtt ? { hasAttachment: true } : {})
+        ...(attachments.length ? { attachments, hasAttachment: true } : hasAtt ? { hasAttachment: true } : {})
       }
       st.recs.set(messageId, rec)
       if (role !== 'subtask') st.lastAssistantTurn = turnId
@@ -953,12 +1135,13 @@ export class LightweightChatTransport implements ChatTransport {
         text,
         ended: ready,
         turnId,
-        ...(hasAtt ? { hasAttachment: true } : {})
+        ...(rec.hasAttachment ? { hasAttachment: true } : {}),
+        ...(rec.attachments ? { attachments: rec.attachments } : {})
       })
       if (ready && role !== 'subtask' && this.canEndTurn(st, turnId)) this.emitTurnEnd(st, turnId)
       return
     }
-    if (hasAtt) rec.hasAttachment = true
+    if (attachments.length) this.mergeAttachments(st, rec, attachments)
     if (rec.text !== text) {
       // #2：canonical 消息若短于本地正在流式累积的文本，视为旧快照，不回退
       if (!(rec.text.startsWith(text) && text.length < rec.text.length && !ready)) {
@@ -983,7 +1166,11 @@ export class LightweightChatTransport implements ChatTransport {
     const role = this.roleFor(st, payload, messageId)
     const turnId = this.turnIdFor(st, payload, messageId)
     const parentId = str(payload.parent_message_id) ?? str(payload.parentMessageId)
-    this.ensureAssistant(st, messageId, at, role, turnId, undefined, parentId)
+    const attachments = attachmentsFrom([payload])
+    const rec = this.ensureAssistant(
+      st, messageId, at, role, turnId, attachments.length ? true : undefined, parentId, attachments
+    )
+    if (rec && attachments.length) this.mergeAttachments(st, rec, attachments)
   }
 
   private onDeltaTextAppend(st: State, payload: Record<string, unknown>, ts: number): void {
@@ -1007,6 +1194,8 @@ export class LightweightChatTransport implements ChatTransport {
     const role = this.roleFor(st, payload, messageId)
     const turnId = this.turnIdFor(st, payload, messageId)
     const rec = this.ensureAssistant(st, messageId, ts, role, turnId)
+    const attachments = attachmentsFrom([payload])
+    if (attachments.length) this.mergeAttachments(st, rec, attachments)
     const finalText = extractTranscriptText(payload, messageId)
     if (finalText != null && finalText !== rec.text) {
       rec.text = finalText
@@ -1116,6 +1305,7 @@ export class LightweightChatTransport implements ChatTransport {
       seq: number
       at: number
       hasAttachment?: boolean
+      attachments?: AttachmentInfo[]
       ended: boolean
       turnId: string
       parentId?: string
@@ -1139,11 +1329,8 @@ export class LightweightChatTransport implements ChatTransport {
               ? 'subtask'
               : 'assistant'
         const at = num(ev.occurred_at_ms) ?? num(payload.occurred_at_ms) ?? num(ev.display_text_updated_at_ms) ?? num(payload.display_text_updated_at_ms) ?? Date.now()
-        const hasAtt =
-          (Array.isArray(ev.presentations) && ev.presentations.length > 0) ||
-          (Array.isArray(ev.resources) && ev.resources.length > 0) ||
-          (Array.isArray(payload.presentations) && payload.presentations.length > 0) ||
-          (Array.isArray(payload.resources) && payload.resources.length > 0)
+        const attachments = attachmentsFrom([ev, payload])
+        const hasAtt = attachments.length > 0
         const readyFlag = ev.display_text_ready ?? payload.display_text_ready
         const ended = role === 'user' ? true : readyFlag !== false
         const turnId =
@@ -1162,6 +1349,7 @@ export class LightweightChatTransport implements ChatTransport {
           seq,
           at,
           hasAttachment: hasAtt || prev?.hasAttachment || undefined,
+          attachments: attachments.length ? attachments : prev?.attachments,
           ended,
           turnId,
           parentId: str(payload.parent_message_id) ?? prev?.parentId,
@@ -1192,11 +1380,13 @@ export class LightweightChatTransport implements ChatTransport {
           version: this.nextClock(st),
           ...(r.role !== 'user' ? { turnId: r.turnId } : {}),
           ...(r.parentId ? { parentId: r.parentId } : {}),
-          ...(r.hasAttachment ? { hasAttachment: true } : {})
+          ...(r.hasAttachment ? { hasAttachment: true } : {}),
+          ...(r.attachments?.length ? { attachments: r.attachments } : {})
         }
         st.recs.set(r.messageId, rec)
       } else {
         if (r.hasAttachment) rec.hasAttachment = true
+        if (r.attachments?.length) this.mergeAttachments(st, rec, r.attachments, false)
         if (rec.role === 'user' && r.role !== 'user') rec.role = r.role
         // #2：历史合并——修复中断回复、补齐终态；请求期间已有新增量时只接受延长，不回退
         const staleDuringRequest = rec.version > requestClock
@@ -1251,7 +1441,8 @@ export class LightweightChatTransport implements ChatTransport {
         ended: rec.ended,
         ...(rec.role !== 'user' ? { turnId: rec.turnId ?? r.turnId } : {}),
         ...(rec.parentId ? { parentId: rec.parentId } : {}),
-        ...(rec.hasAttachment ? { hasAttachment: true } : {})
+        ...(rec.hasAttachment ? { hasAttachment: true } : {}),
+        ...(rec.attachments?.length ? { attachments: rec.attachments } : {})
       }
       return out
     })
@@ -1364,6 +1555,19 @@ export class LightweightChatTransport implements ChatTransport {
     }
   }
 
+  async cancel(binding: Binding): Promise<boolean> {
+    const st = this.channel(binding)
+    const client = st.client
+    if (!client || !st.connected) throw new Error('GATEWAY_NOT_CONNECTED')
+    const res = await client.http({ verb: 'POST', path: '/chat/cancel', body: {}, timeoutMs: 15_000 })
+    if (res.status < 200 || res.status >= 300) throw new Error(`CHAT_CANCEL_HTTP_${res.status}`)
+    const data = parseJson(res.text) ?? {}
+    const result = obj(data.result) ?? data
+    const cancelled = typeof result.cancelled === 'boolean' ? result.cancelled : res.status === 200
+    this.log(st.accountId, 'cancel', { cancelled })
+    return cancelled
+  }
+
   async verify(binding: Binding, sendId: string): Promise<string | undefined> {
     const st = this.channel(binding)
     const known = st.verified.get(sendId)
@@ -1393,6 +1597,7 @@ export class LightweightChatTransport implements ChatTransport {
     const st = this.states.get(accountId)
     if (!st || (only && st !== only)) return
     st.disposed = true
+    this.stopHeartbeat(st)
     if (st.reconnectTimer) clearTimeout(st.reconnectTimer)
     st.reconnectTimer = null
     for (const p of st.pending.values()) {
@@ -1456,6 +1661,7 @@ export class LightweightChatTransport implements ChatTransport {
       if (st.client) clients++
       listeners += st.listeners.size
       if (st.reconnectTimer) timers++
+      if (st.heartbeatTimer) timers++
       subBufChars += st.subBuf.length
       for (const p of st.pending.values()) {
         pendingTextChars += p.text?.length ?? 0

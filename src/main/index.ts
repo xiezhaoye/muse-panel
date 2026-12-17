@@ -328,6 +328,7 @@ function registerIpc(): void {
   ipcMain.handle('chat:send', (e, id, text, resendOf) =>
     chatApi(e).send(knownAccount(id), typeof text === 'string' ? text : '', typeof resendOf === 'string' ? resendOf : undefined)
   )
+  ipcMain.handle('chat:cancel', (e, id) => chatApi(e).cancel(knownAccount(id)))
   ipcMain.handle('chat:sync', (e, id) => chatApi(e).sync(knownAccount(id)))
   ipcMain.handle('chat:verify', (e, id, sendId) => chatApi(e).verify(knownAccount(id), String(sendId ?? '')))
   ipcMain.handle('chat:older', (e, id) => chatApi(e).loadOlder(knownAccount(id)))

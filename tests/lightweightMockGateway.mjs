@@ -33,6 +33,8 @@ export class MockGatewayHub {
     this.subscriptions = new Map() // accountId -> Set
     this.clients = new Map() // accountId -> Set
     this.streamHandlers = new Map() // accountId -> async (init, client) => HttpResult-like
+    this.cancelHandler = new Map()
+    this.pingRequests = 0
     this.historyHandlers = new Map() // accountId -> async (init, client) => HttpResult-like
     this.streamRequests = []
     this.historyRequests = []
@@ -70,6 +72,9 @@ export class MockGatewayHub {
   }
   setHistoryHandler(accountId, fn) {
     this.historyHandlers.set(accountId, fn)
+  }
+  setCancelHandler(accountId, fn) {
+    this.cancelHandler.set(accountId, fn)
   }
   createClient(accountId) {
     return new MockGatewayClient(this, accountId)
@@ -199,6 +204,17 @@ export class MockGatewayClient {
           chat_events: events
         }
       })
+    }
+    if (path === '/api/ping') {
+      this.hub.pingRequests = (this.hub.pingRequests || 0) + 1
+      return httpJson({ ok: true, pong: true })
+    }
+    if (path === '/chat/cancel') {
+      this.hub.cancelRequests = this.hub.cancelRequests || []
+      this.hub.cancelRequests.push({ accountId: this.accountId, body: init.body })
+      const handler = this.hub.cancelHandler?.get?.(this.accountId)
+      if (handler) return handler(init, this)
+      return httpJson({ ok: true, cancelled: true })
     }
     if (path === '/chat/stream') {
       this.hub.streamRequests.push({ accountId: this.accountId, init, body: init.body, nodeId: init.body?.node_id })

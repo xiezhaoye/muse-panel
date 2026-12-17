@@ -440,6 +440,7 @@ export function AccountColumn(p: Props): React.JSX.Element {
           account={a}
           visible={p.visible && p.onscreen}
           lightChat={p.lightChat}
+          onOpenWeb={openWeb}
           onSeen={p.onChatSeen ? (mid) => p.onChatSeen!(a.id, mid) : undefined}
         />
       ) : (

@@ -393,6 +393,28 @@ export class ChatManager {
     })
   }
 
+  cancel(accountId: string): Promise<{ ok: boolean; error?: string; snapshot: ChatSnapshot }> {
+    const entry = this.entries.get(accountId)
+    if (!entry?.session) return Promise.resolve({ ok: false, error: '当前没有可停止的会话', snapshot: this.snapshot(accountId) })
+    return this.enqueue(entry, async () => {
+      const s = entry.session!
+      if (!entry.transport.cancel) {
+        return { ok: false, error: '当前通道不支持停止生成', snapshot: this.build(accountId, entry) }
+      }
+      try {
+        const cancelled = await entry.transport.cancel(s.binding)
+        this.log(accountId, 'cancel')
+        if (!cancelled) return { ok: false, error: '当前没有正在生成的回复', snapshot: this.build(accountId, entry) }
+        entry.error = null
+      } catch (err) {
+        entry.error = `停止生成失败：${errText(err)}`
+      }
+      this.publishNow(entry)
+      this.maybePause(entry)
+      return { ok: !entry.error, ...(entry.error ? { error: entry.error } : {}), snapshot: this.build(accountId, entry) }
+    })
+  }
+
   verify(accountId: string, sendId: string): Promise<ChatSnapshot> {
     const entry = this.entries.get(accountId)
     if (!entry?.session) return Promise.resolve(this.snapshot(accountId))
