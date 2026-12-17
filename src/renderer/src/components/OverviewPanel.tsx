@@ -16,7 +16,9 @@ function modeLabel(cfg: AppConfig, id: string, sleeping: boolean): string {
   if (sleeping) return '休眠'
   const a = cfg.accounts[id]
   if (effectiveViewMode(a, cfg.rules.lightChat) !== 'chat') return '完整网页'
-  return cfg.rules.lightChat.channel === 'simulated' ? '轻量聊天 · 模拟演练' : '轻量聊天（未连接）'
+  if (cfg.rules.lightChat.channel === 'simulated') return '轻量聊天 · 模拟演练'
+  if (cfg.rules.lightChat.channel === 'lightweight') return '轻量聊天 · 网关直连'
+  return '轻量聊天（未关闭）'
 }
 
 function chatStatusLabel(snap: ChatSnapshot | undefined, unread: number): string {

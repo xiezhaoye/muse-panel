@@ -237,12 +237,13 @@ export function SettingsDialog({
                   <Row
                     stacked
                     label="轻量通道"
-                    desc="只使用轻量通道完成聊天；不再为聊天加载完整账号网页（含隐藏的后台网页）。目前可用的是本机模拟演练（不联网、不发真实消息）；真实轻量通道尚无平台允许的独立接口。"
+                    desc="只使用轻量通道完成聊天；不再为聊天加载完整账号网页（含隐藏的后台网页）。真实轻量在主进程直连账号网关（不打开网页）；模拟演练不联网、不发真实消息。"
                   >
                     <Segmented
                       value={lightChat.channel}
                       choices={[
                         ['none', '关闭'],
+                        ['lightweight', '真实轻量'],
                         ['simulated', '模拟演练']
                       ]}
                       onChange={(v) => onLightChat({ channel: v as LightChatRules['channel'] })}

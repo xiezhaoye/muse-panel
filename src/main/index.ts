@@ -24,6 +24,7 @@ import {
 import { appendUsageLog, initUsageQueue, refreshUsage, saveUsage, usageQueueState } from './usage'
 import { ChatManager } from './chat/manager'
 import { SimulatedChatTransport } from './chat/simulated'
+import { LightweightChatTransport } from './chat/lightweight/transport'
 import { effectiveViewMode } from '../shared/chat'
 import { checkForUpdates, initUpdater, installUpdate, pendingUpdateVersion } from './updater'
 import type { AppConfig } from '../shared/types'
@@ -345,11 +346,12 @@ app.whenReady().then(() => {
   // 账号页面里用不上拼写检查，关掉省一点内存和 CPU
   app.on('session-created', (ses) => ses.setSpellCheckerEnabled(false))
   const cfg = loadConfig()
-  // 轻量聊天只走轻量通道（当前为模拟演练；完整网页不再作为聊天通道）
+  // 轻量聊天只走轻量通道：真实轻量（主进程直连私有网关）或本机模拟演练；完整网页不再作为聊天通道
   const simulatedTransport = new SimulatedChatTransport()
+  const lightweightTransport = new LightweightChatTransport()
   chat = new ChatManager({
     channel: () => getConfig().rules.lightChat.channel,
-    createTransport: () => simulatedTransport,
+    createTransport: (ch) => (ch === 'simulated' ? simulatedTransport : lightweightTransport),
     onSnapshot: (accountId, snapshot) => send('chat:snapshot', accountId, snapshot)
   })
   buildMenu()

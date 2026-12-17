@@ -25,14 +25,14 @@ export interface ChatManagerOptions {
   onSnapshot: (accountId: string, snapshot: ChatSnapshot) => void
   /** 可选脱敏日志出口 */
   log?: (line: { accountId: string; kind: string; ms?: number }) => void
-  /** 测试/宿主可注入通道实例；省略时 simulated 用内置模拟演练通道 */
-  createTransport?: (channel: 'simulated') => ChatTransport | null
+  /** 宿主/测试注入通道实例；省略时 simulated 用内置模拟演练通道，lightweight 需宿主提供 */
+  createTransport?: (channel: 'simulated' | 'lightweight') => ChatTransport | null
 }
 
 interface Entry {
   accountId: string
   transport: ChatTransport
-  channel: 'simulated'
+  channel: 'simulated' | 'lightweight'
   binding?: Binding
   session?: ChatSession
   stop?: () => void
@@ -57,7 +57,7 @@ function errText(err: unknown): string {
 
 export class ChatManager {
   private entries = new Map<string, Entry>()
-  private transportInstance: { channel: 'simulated'; transport: ChatTransport } | null = null
+  private transportInstance: { channel: 'simulated' | 'lightweight'; transport: ChatTransport } | null = null
   private opts: ChatManagerOptions
 
   constructor(opts: ChatManagerOptions) {
@@ -78,20 +78,27 @@ export class ChatManager {
   }
 
   private transport(): ChatTransport | null {
-    if (this.opts.channel() === 'none') {
+    const ch = this.opts.channel()
+    if (ch === 'none') {
       this.releaseTransport()
       return null
     }
-    if (!this.transportInstance) {
-      const t = this.opts.createTransport ? this.opts.createTransport('simulated') : new SimulatedChatTransport()
+    if (!this.transportInstance || this.transportInstance.channel !== ch) {
+      this.releaseTransport()
+      const t = this.opts.createTransport
+        ? this.opts.createTransport(ch)
+        : ch === 'simulated'
+          ? new SimulatedChatTransport()
+          : null
       if (!t) return null
-      this.transportInstance = { channel: 'simulated', transport: t }
+      this.transportInstance = { channel: ch, transport: t }
     }
     return this.transportInstance.transport
   }
 
   private ensureEntry(accountId: string): Entry | null {
-    if (this.opts.channel() === 'none') return null
+    const channel = this.opts.channel()
+    if (channel === 'none') return null
     const transport = this.transport()
     if (!transport) return null
     const existing = this.entries.get(accountId)
@@ -99,7 +106,7 @@ export class ChatManager {
     const entry: Entry = {
       accountId,
       transport,
-      channel: 'simulated',
+      channel,
       visible: false,
       error: null,
       queue: Promise.resolve(),
@@ -140,8 +147,8 @@ export class ChatManager {
     return {
       accountId,
       available: true,
-      transport: 'simulated',
-      simulated: true,
+      transport: entry.channel === 'simulated' ? 'simulated' : 'lightweight',
+      simulated: entry.channel === 'simulated',
       conversationId: s.binding.conversationId,
       epoch: s.binding.epoch,
       connection: s.connection,
@@ -160,10 +167,12 @@ export class ChatManager {
 
   private reason(accountId: string): string {
     void accountId
-    if (this.opts.channel() === 'none') {
-      return '当前未启用轻量聊天通道：请在「设置 → 通用 → 轻量通道」选择「模拟演练」。真实轻量通道尚无平台允许的独立接口，可打开完整网页手动处理。'
+    const ch = this.opts.channel()
+    if (ch === 'none') {
+      return '当前未启用轻量聊天通道：请在「设置 → 通用 → 轻量通道」选择「真实轻量」或「模拟演练」。'
     }
-    return '模拟通道尚未连接，请重新切换到轻量聊天，或打开完整网页手动处理。'
+    if (ch === 'lightweight') return '轻量通道尚未连接或尚不可用，请重新切换到轻量聊天。'
+    return '模拟通道尚未连接，请重新切换到轻量聊天。'
   }
 
   snapshot(accountId: string): ChatSnapshot {
@@ -451,7 +460,7 @@ export class ChatManager {
       this.clearAll()
       return
     }
-    if (this.transportInstance && this.transportInstance.channel !== 'simulated') {
+    if (this.transportInstance && this.transportInstance.channel !== ch) {
       this.clearAll()
       return
     }

@@ -6,12 +6,12 @@ export type ViewMode = 'web' | 'chat'
 /**
  * 轻量聊天通道：
  * - none：不启用（列内明确显示不可用）
+ * - lightweight：真实轻量通道（主进程直连 Muse 私有网关，不加载任何账号网页）
  * - simulated：本机模拟演练（不连接 Muse、不发真实消息）
  *
- * 完整网页（含隐藏/后台账号网页）不再作为聊天通道使用；真实轻量通道路由
- * 尚无平台允许的独立接口，待验证后再接入实现（见 docs 里的验证记录）。
+ * 完整网页（含隐藏/后台账号网页）不作为聊天通道使用。
  */
-export type LightChatChannel = 'none' | 'simulated'
+export type LightChatChannel = 'none' | 'simulated' | 'lightweight'
 
 export interface LightChatRules {
   /** 轻量聊天总开关。关闭后所有账号回到完整网页，原配置不变。 */
@@ -19,7 +19,7 @@ export interface LightChatRules {
   channel: LightChatChannel
 }
 
-export const DEFAULT_LIGHT_CHAT: LightChatRules = { enabled: true, channel: 'simulated' }
+export const DEFAULT_LIGHT_CHAT: LightChatRules = { enabled: true, channel: 'lightweight' }
 
 /** 账号实际生效的展示方式：休眠优先于模式；轻量聊天总开关关闭时一律回网页。 */
 export function effectiveViewMode(
@@ -100,7 +100,7 @@ export interface ChatSnapshot {
   accountId: string
   /** 是否存在可用的会话通道 */
   available: boolean
-  transport: 'simulated' | 'none'
+  transport: 'simulated' | 'lightweight' | 'none'
   simulated: boolean
   /** 不可用时的原因（显示给用户，不静默失败） */
   reason?: string

@@ -48,7 +48,14 @@ export function ChatColumn({ account, visible, lightChat, onSeen }: Props): Reac
       .then((s) => {
         if (alive) setSnap(s)
       })
-      .catch((e: unknown) => alive && setActionError(String(e)))
+      .catch((e: unknown) => {
+        if (!alive) return
+        setActionError(String(e))
+        void window.panel.chat
+          .snapshot(account.id)
+          .then((s) => alive && setSnap(s))
+          .catch(() => {})
+      })
     return () => {
       alive = false
     }

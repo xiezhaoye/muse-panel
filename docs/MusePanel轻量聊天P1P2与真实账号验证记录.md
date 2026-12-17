@@ -2,6 +2,8 @@
 
 > **后续变更（2026-12-17）**：按用户决定「先放弃完整网页的模式，全部用轻量通道来完成」，本文第 1–3 节的「网页兼容通道（后台隐藏完整网页）」已从代码与界面中移除（`src/main/chat/webpage.ts`、`tests/webpage.cjs` 删除；`rules.lightChat.channel` 只保留 `none` / `simulated`）。下文的 Bob 真实收发结果保留为历史证据，不再对应任何可用通道。
 >
+> **再后续（2026-12-17）**：用户指示逆向私有网关协议，已完成并接入为「真实轻量」通道，详见 [轻量通道逆向记录](./MusePanel轻量通道逆向记录.md)。下面的可行性边界记录保留当时状态。
+>
 > 关于真实轻量通道的可行性边界：Muse 网页聊天的实际数据面是私有的 Noise 网关（`GET /api/session` 给出 `wss://<vm>.metaaivm.com/`；`POST /api/hatch/noise-notary-token` 需同源头并返回 ed25519 `notaryToken`；握手为 Noise_XX_25519_AESGCM_SHA256，之后是 protobuf 帧、zstd 压缩、streamId 复用与订阅事件，且带 VM 信任校验/凭据解析）。没有发现平台公开或明确允许的独立 HTTP/SSE 聊天接口。未移植该私有协议：风险高、非官方支持、且需要更多真实账号授权测试。因此目前轻量通道只有模拟演练实现，等有平台允许的接口或用户明确指示再做真实通道。
 
 日期：2026-12-17　｜　范围：Muse Panel（Muse Bridge 未改动）　｜　真实账号：Bob（`amv943pa1`，用户授权 1 次真实发送）

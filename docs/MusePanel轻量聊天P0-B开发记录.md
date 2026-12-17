@@ -8,7 +8,7 @@
 |---|---|---|
 | 共享类型与开关判定 | `src/shared/chat.ts` | 事件/快照类型、`effectiveViewMode`（休眠 > 总开关 > `viewMode`） |
 | 配置归一化（可单测） | `src/shared/config-normalize.ts` | 旧配置升级保留全部原字段；新增 `account.viewMode`（仅接受 `chat`）与 `rules.lightChat` |
-| 账号展示方式 | `src/shared/types.ts`、`src/main/config.ts` | `viewMode` 缺省为网页；`lightChat = { enabled, channel }`，`channel` 为 `none / simulated`（默认 `simulated`；旧的 `simulate` 布尔值在归一化时迁移；已移除的 `webpage` 不再接受），旧配置行为不变 |
+| 账号展示方式 | `src/shared/types.ts`、`src/main/config.ts` | `viewMode` 缺省为网页；`lightChat = { enabled, channel }`，`channel` 为 `none / lightweight / simulated`（默认 `lightweight` 真实轻量通道；旧的 `simulate` 布尔值与已移除的 `webpage` 在归一化时迁移），旧配置行为不变 |
 | 模拟演练通道 | `src/main/chat/simulated.ts` | 纯本机内存假会话：不联网、不开窗、不碰凭据；流式文本、工具进度、历史窗口、账号隔离 |
 | ~~网页兼容通道（后续追加又移除）~~ | 已删除 | 曾用后台隐藏窗口加载账号完整网页做真实收发；按用户决定放弃完整网页模式，已移除，不再作为聊天通道 |
 | 主进程会话管理器 | `src/main/chat/manager.ts` | `accountId` 串行队列、epoch 代次、历史核对、有进行中工作保留接收/空闲暂停、`unknown` 拒绝自动或隐式重发、清理与日志脱敏 |
@@ -35,7 +35,7 @@
 npm run typecheck                                                 # 通过
 npm run build                                                     # 通过
 node --test tests/pagePolicy.test.mjs tests/chatSession.test.mjs \
-  tests/chatConfig.test.mjs tests/chatManager.test.mjs            # 29/29 通过
+  tests/chatConfig.test.mjs tests/chatManager.test.mjs tests/lightweightProto.test.mjs # 40/40 通过
 node_modules/.bin/electron tests/pages.cjs                        # PASS（原网页测试无回归）
 node_modules/.bin/electron tests/chat.cjs                         # PASS（新增端到端，见下）
 node_modules/.bin/electron tests/chat8.cjs                        # PASS（八账号两组装，切组 20 次零账号网页）

@@ -65,7 +65,7 @@ test('旧配置升级：原有字段、账号顺序、分组、固定、休眠�
   assert.equal(a1.viewMode, undefined)
   assert.equal(c.accounts.a3.viewMode, undefined, '非法 viewMode 被移除')
   assert.deepEqual(c.rules.lightChat, DEFAULT_LIGHT_CHAT)
-  assert.equal(c.rules.lightChat.channel, 'simulated')
+  assert.equal(c.rules.lightChat.channel, 'lightweight')
 })
 
 test('轻量聊天开关关闭后所有账号回到网页，固定页不偷偷加载轻量列', () => {
@@ -99,8 +99,9 @@ test('试验通道取值校验与旧 simulate 字段迁移', () => {
   assert.equal(mk({ simulate: false }).rules.lightChat.channel, 'none')
   assert.equal(mk({ simulate: true }).rules.lightChat.channel, 'simulated')
   // 已移除的 webpage（后台完整网页）不再被接受，回到默认
-  assert.equal(mk({ channel: 'webpage', enabled: true }).rules.lightChat.channel, 'simulated')
-  assert.equal(mk({ channel: 'bogus' }).rules.lightChat.channel, 'simulated')
+  assert.equal(mk({ channel: 'webpage', enabled: true }).rules.lightChat.channel, 'lightweight')
+  assert.equal(mk({ channel: 'bogus' }).rules.lightChat.channel, 'lightweight')
+  assert.equal(mk({ channel: 'lightweight' }).rules.lightChat.channel, 'lightweight')
   // 归一化后不再保留旧 simulate 字段
   const c = mk({ simulate: false, enabled: true })
   assert.equal('simulate' in c.rules.lightChat, false)
