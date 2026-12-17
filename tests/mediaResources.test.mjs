@@ -8,6 +8,7 @@ import {
   resolveMime,
   detectMimeFromBytes,
   extractPresentation,
+  attachmentsFrom,
   RESOURCE_LIMITS
 } from '../src/main/chat/lightweight/media.ts'
 
@@ -103,4 +104,24 @@ test('extractPresentation：真实 file 卡片提取可下载资源，citation/c
     data: { title: '大图', mime: 'image/png', url: `data:image/png;base64,${huge}` }
   })
   assert.equal(over.attachments[0].resourceId, undefined)
+})
+
+test('真实选项 widget：widgets 中 kind=option 提取嵌套 data.options 与标题', () => {
+  const out = attachmentsFrom([{
+    widgets: [
+      {
+        kind: 'option',
+        data: { button_style: 'dotted_lines', options: ['装进 PATH', '先不装'] },
+        fallback_text: '请选择',
+        reply_to_text: '请选择处理方式',
+        state: { data: {}, version: 0 },
+        widget_id: 'w1'
+      }
+    ],
+    resources: []
+  }])
+  assert.equal(out.length, 1)
+  assert.equal(out[0].kind, 'card')
+  assert.equal(out[0].title, '请选择处理方式')
+  assert.deepEqual(out[0].options, [{ label: '装进 PATH' }, { label: '先不装' }])
 })

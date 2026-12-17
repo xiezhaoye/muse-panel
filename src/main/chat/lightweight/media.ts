@@ -514,6 +514,7 @@ function normalizeAttachmentExt(raw: unknown, fallbackType?: string): ExtractedA
     str(base.alt) ??
     str(base.caption) ??
     str(base.description) ??
+    (str(base.reply_to_text) ? str(base.reply_to_text)!.slice(0, 120) : undefined) ??
     nameHint ??
     basenameOf(rel) ??
     (kind === 'image' ? '图片' : kind === 'markdown' ? 'Markdown' : kind === 'file' ? '文件' : options?.length ? '请选择' : '互动卡片')

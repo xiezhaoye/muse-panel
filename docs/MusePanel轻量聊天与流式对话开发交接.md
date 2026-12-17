@@ -50,7 +50,7 @@ Muse Panel 现在**只有轻量聊天模式**：每列由主进程直连 Muse �
 - **仍未实现**：复杂原生 presentation 的专用交互协议（如 experience/widget_element 等）未完整复刻，选项点击只是按文字发送普通消息。
 
 ### 0.3.2 生成物真实预览/下载（2026-12-17 晚，本轮完成）
-- **元数据提取（`src/main/chat/lightweight/media.ts`）**：支持真实 `delta.presentation` 的 `payload.data.file` 结构（`label`/`mime`/`byte_len`/`missing`/`path: sandbox://workspace/...`/`variants.original`）以及 `resources`/`presentations`/`attachments`/`widgets`；`AttachmentInfo` 新增不透明 `resourceId?`、`missing?`。`resourceId` 只由主进程保存内部路径/URL，渲染层拿不到远端路径。历史同步里的 `delta.presentation` 也提取附件并注册引用。
+- **元数据提取（`src/main/chat/lightweight/media.ts`）**：支持真实 `delta.presentation` 的 `payload.data.file` 结构（`label`/`mime`/`byte_len`/`missing`/`path: sandbox://workspace/...`/`variants.original`）以及 `resources`/`presentations`/`attachments`/`widgets`；真实 `widgets` 中 `kind:'option'` 的嵌套 `data.options` 与 `reply_to_text` 标题也能提取为可选卡片；`AttachmentInfo` 新增不透明 `resourceId?`、`missing?`。`resourceId` 只由主进程保存内部路径/URL，渲染层拿不到远端路径。历史同步里的 `delta.presentation` 也提取附件并注册引用。
 - **资源读取（主进程）**：`LightweightChatTransport.fetchResource` 经当前连接 **`GET /fs/raw/<workspace 相对路径>`** 取回字节（Bob 真实文件实测 HTTP 200、1910 字节与 `byte_len` 一致）；只允许 `workspace/` 子树并拒绝 `..`/编码穿越/控制字符/不可信域；图片上限 12MB、其他文件 25MB、文本预览 1MB；`GatewayClient.http` 支持 `maxBytes` 与原始 `bytes`（超限即断流不占内存）；失败回退可信域 http 地址，再回退内联 data。
 - **受限 IPC（`src/main/index.ts` + `preload/panel.ts`）**：`chat.resourceText`（Markdown/文本预览）、`chat.resourceData`（图片 data URL 预览）、`chat.saveResource`（系统保存对话框写盘，默认下载目录，文件名净化）；错误映射为中文提示（不可用/未连接/过大/404/不支持/不在允许范围），不自动重试网络请求之外的动作。
 - **界面（`ChatColumn.tsx` + `styles.css`）**：图片卡片内联预览（懒加载、点击打开大图灯箱）、下载按钮、加载/失败重试状态；Markdown 文件卡片按 `resourceId` 惰性拉取正文渲染并带复制/下载按钮；普通文件（PDF/文档等）卡片带下载按钮；`missing` 文件显示「文件已失效」且不提供下载；渲染层有文本/图片（≤64MB）小缓存避免重复拉取。
@@ -59,7 +59,7 @@ Muse Panel 现在**只有轻量聊天模式**：每列由主进程直连 Muse �
 #### 0.3.3 大附件分块上传（2026-12-17 晚，本轮实现）
 - `shared/chat.ts` 新增 `ATTACHMENT_LIMITS`：最多 5 个、单个 25MB、总计 50MB、内联阈值 8MB；`manager.addAttachment` 与聊天列文件选择校验同步更新（提示文案不再写死 8MB/20MB）。
 - `LightweightChatTransport.send`：附件解码后 ≤8MB 仍走原有 `{type:'image'|'file', data_base64}`（既有真实路径不变）；>8MB 时先 `POST /fs/write` 按 256KB 原始字节分块上传（首块 `overwrite:true, append:false, create_parent:true`，后续 `append:true`；带 `/` 路径 400 时退回相对路径），再以 `{type:'file_ref', mime_type, path, filename}` 提交 `/chat/stream`。上传失败发出 `send.failed`，本地标 `failed-before-submit`，**不会调用 `/chat/stream`**。
-- **验证**：`node --test tests/*.test.mjs` **69/69**（新增 3 项大附件测试：分块/overwrite/append/file_ref、上传失败不提交、25MB/50MB 限制）；`tsc --noEmit`、`electron-vite build` 通过。**真实 `/fs/write` 未实测**（会写入账号 VM workspace，需用户授权；协议来自参考实现 `protocol_muse.rs` 的 `/fs/write`），≤8MB 小附件仍走之前真实验证过的内联路径。已知限制：无上传进度条、不清理失败残留的 `workspace/user/files/` 文件、未做断点续传。
+- **验证**：`node --test tests/*.test.mjs` **70/70**（大附件新增 3 项：分块/overwrite/append/file_ref、上传失败不提交、25MB/50MB 限制；另 1 项真实选项 widget 提取）；`tsc --noEmit`、`electron-vite build` 通过。**真实 `/fs/write` 未实测**（会写入账号 VM workspace，需用户授权；协议来自参考实现 `protocol_muse.rs` 的 `/fs/write`），≤8MB 小附件仍走之前真实验证过的内联路径。已知限制：无上传进度条、不清理失败残留的 `workspace/user/files/` 文件、未做断点续传。
 
 ## 0.4 当前残留限制 / 未完成（Panel 侧，非本轮阻断）
 - **审批入口**：因用户要求移除网页聊天模式，聊天列内审批只提示「请在 muse.ai 官方网页处理」，应用内不再有完整网页按钮；审批需用户自行在官方网页操作（若后续要恢复应用内审批，需要单独设计独立窗口/恢复入口）。
@@ -78,7 +78,7 @@ Muse Panel 现在**只有轻量聊天模式**：每列由主进程直连 Muse �
 **A. Muse Panel（当前仓库，按优先级）**
 1. ~~生成物真实预览/下载~~（2026-12-17 完成，见 0.3.2：`GET /fs/raw/` 真实预览与下载，图片/Markdown/文件卡片）。
 2. ~~附件大文件~~（2026-12-17 实现：>8MB 走 `file_ref` + `/fs/write` 分块上传，上限单个 25MB/总计 50MB；仅 mock 验证，真实 `/fs/write` 待授权实测，见 0.3.3）。
-3. 复杂 presentation/widget 交互：当前仅解析通用 `options/choices/buttons/actions/...` 并按选项文字发送普通消息；专用交互协议（experience/widget_element、地图、购物、日程等）未完整复刻。
+3. 复杂 presentation/widget 交互：通用 `options/choices/buttons/actions/...`（含真实 `widgets` kind=option 的嵌套 `data.options`，标题取 `reply_to_text`）已解析并按选项文字发送普通消息；专用交互协议（experience/widget_element、地图、购物、日程等）未完整复刻。
 4. 审批：网页聊天模式已移除，列内只提示「请在 muse.ai 官方网页处理」并显示等待审批；需决定/实现应用内独立审批入口或保持仅提示。
 5. 旁聊/多会话：支持 `session_id` 多会话（当前仅主会话 `main`）。
 6. 首次身份绑定确认 UI：当前以首次成功绑定为基线，无用户确认弹窗。
