@@ -11,7 +11,7 @@ import {
   type Rules
 } from '../../../shared/types'
 import { registry, WebviewEl } from '../webviewRegistry'
-import { effectiveViewMode, type LightChatRules } from '../../../shared/chat'
+import { effectiveViewMode, type Connection, type LightChatRules } from '../../../shared/chat'
 import { ChatColumn } from './ChatColumn'
 import { IconClock, IconGear, IconGrip, IconMoon, IconPencil, IconRefresh, IconTrash, IconWork } from './icons'
 
@@ -37,6 +37,8 @@ interface Props {
   lightChat: LightChatRules
   /** 聊天列可见时上报已看到的最新消息（用于分组未读） */
   onChatSeen?: (accountId: string, messageId: string) => void
+  /** 轻量聊天连接状态（用于名称右侧在线/离线圆点） */
+  chatConnection?: Connection | null
 }
 
 export type UsageFlash = { kind: 'ok' | 'same' | 'error'; text: string }
@@ -313,6 +315,13 @@ export function AccountColumn(p: Props): React.JSX.Element {
               <span className="extra" title="不过期额度剩余">
                 {extra}
               </span>
+            )}
+            {!editing && chatMode && !a.sleeping && (
+              <span
+                className={`conn-dot ${p.chatConnection === 'online' ? 'online' : 'offline'}`}
+                title={p.chatConnection === 'online' ? '在线' : '不在线'}
+                aria-label={p.chatConnection === 'online' ? '在线' : '不在线'}
+              />
             )}
           </div>
           <div className="tools">

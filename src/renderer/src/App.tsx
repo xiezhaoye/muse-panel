@@ -11,9 +11,8 @@ import { TabBar } from './components/TabBar'
 import { usePages } from './usePages'
 import { protectedPage } from './pagePolicy'
 import { registry } from './webviewRegistry'
-import { IconGear, IconOverview, IconSearch, IconSidebar } from './components/icons'
+import { IconGear, IconSearch, IconSidebar } from './components/icons'
 import { SettingsDialog, type UpdateState } from './components/SettingsDialog'
-import { OverviewPanel } from './components/OverviewPanel'
 import { SearchPanel } from './components/SearchPanel'
 
 // 碰撞检测：列很宽、组名条很小，默认的矩形重叠算法几乎判不到组上。
@@ -70,8 +69,9 @@ export function App(): React.JSX.Element {
   // ---------- 更新进度 ----------
   const [updateState, setUpdateState] = useState<UpdateState>({ phase: 'idle' })
   const [settingsOpen, setSettingsOpen] = useState(false)
-  const [overviewOpen, setOverviewOpen] = useState(false)
   const [searchOpen, setSearchOpen] = useState(false)
+  const [searchInitial, setSearchInitial] = useState('')
+  const [sidebarSearch, setSidebarSearch] = useState('')
   const updateErrTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   useEffect(
     () =>
@@ -97,36 +97,6 @@ export function App(): React.JSX.Element {
   const markChatSeen = useCallback((id: string, messageId: string) => {
     setChatSeen((s) => (s[id] === messageId ? s : { ...s, [id]: messageId }))
   }, [])
-  // 打开状态总览时拉一次所有聊天类账号的当前快照（未连接的会返回不可用原因）
-  useEffect(() => {
-    if (!overviewOpen || !cfg) return
-    let alive = true
-    const ids = Object.values(cfg.accounts)
-      .filter((a) => effectiveViewMode(a, cfg.rules.lightChat) === 'chat')
-      .map((a) => a.id)
-    for (const id of ids) {
-      void window.panel.chat
-        .snapshot(id)
-        .then((snap) => {
-          if (alive) setChatSnaps((m) => ({ ...m, [id]: snap }))
-        })
-        .catch(() => {})
-    }
-    return () => {
-      alive = false
-    }
-  }, [overviewOpen, cfg])
-  const chatUnread = useMemo(() => {
-    const m: Record<string, number> = {}
-    for (const [id, snap] of Object.entries(chatSnaps)) {
-      const seen = chatSeen[id]
-      if (!seen || !snap.available) continue
-      const idx = snap.messages.findIndex((x) => x.messageId === seen)
-      if (idx >= 0) m[id] = snap.messages.slice(idx + 1).filter((x) => x.role === 'assistant').length
-    }
-    return m
-  }, [chatSnaps, chatSeen])
-
   // ---------- 初始化 ----------
   useEffect(() => {
     void (async () => {
@@ -641,6 +611,33 @@ export function App(): React.JSX.Element {
         <aside className="sidebar" style={{ width: sidebarWidth }}>
           <div className="sidebar-resizer" title="拖动调节宽度" onPointerDown={startResize} />
           <div className="brand">Muse Panel</div>
+          <div className="group-search">
+            <input
+              className="group-search-input"
+              value={sidebarSearch}
+              placeholder="搜索聊天记录…"
+              aria-label="跨组搜索"
+              spellCheck={false}
+              onChange={(e) => setSidebarSearch(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  setSearchInitial(sidebarSearch)
+                  setSearchOpen(true)
+                }
+              }}
+            />
+            <button
+              className="group-search-btn"
+              title="跨组搜索"
+              aria-label="跨组搜索"
+              onClick={() => {
+                setSearchInitial(sidebarSearch)
+                setSearchOpen(true)
+              }}
+            >
+              <IconSearch size={15} />
+            </button>
+          </div>
           <TabBar
             tabs={tabs}
             activeId={activeTab.id}
@@ -671,12 +668,6 @@ export function App(): React.JSX.Element {
             </button>
           </div>
           <div className="sidebar-foot">
-            <button className="collapse-btn" title="状态总览" aria-label="状态总览" onClick={() => setOverviewOpen(true)}>
-              <IconOverview size={24} />
-            </button>
-            <button className="collapse-btn" title="跨组搜索" aria-label="跨组搜索" onClick={() => setSearchOpen(true)}>
-              <IconSearch size={24} />
-            </button>
             <button className="collapse-btn" title="设置" aria-label="设置" onClick={() => setSettingsOpen(true)}>
               <IconGear size={24} />
             </button>
@@ -717,21 +708,19 @@ export function App(): React.JSX.Element {
                   onRefreshUsage={() => void refreshUsage(a.id)}
                   lightChat={cfg.rules.lightChat}
                   onChatSeen={markChatSeen}
+                  chatConnection={chatSnaps[a.id]?.connection ?? null}
                 />
               ))}
             </div>
           </SortableContext>
         </main>
-        <OverviewPanel
-          open={overviewOpen}
-          onClose={() => setOverviewOpen(false)}
+        <SearchPanel
+          open={searchOpen}
+          initialQuery={searchInitial}
+          onClose={() => setSearchOpen(false)}
           cfg={cfg}
-          statuses={statuses}
-          chats={chatSnaps}
-          unread={chatUnread}
           onJump={jumpToAccount}
         />
-        <SearchPanel open={searchOpen} onClose={() => setSearchOpen(false)} cfg={cfg} onJump={jumpToAccount} />
         <SettingsDialog
           open={settingsOpen}
           onClose={() => setSettingsOpen(false)}

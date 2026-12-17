@@ -5,6 +5,7 @@ import type { ChatSearchHit } from '../../../main/chat/manager'
 
 interface Props {
   open: boolean
+  initialQuery?: string
   onClose: () => void
   cfg: AppConfig
   onJump: (accountId: string) => void
@@ -29,28 +30,15 @@ function Highlight({ text, query }: { text: string; query: string }): React.JSX.
   return <>{parts}</>
 }
 
-export function SearchPanel({ open, onClose, cfg, onJump }: Props): React.JSX.Element | null {
+export function SearchPanel({ open, initialQuery, onClose, cfg, onJump }: Props): React.JSX.Element | null {
   const [query, setQuery] = useState('')
   const [hits, setHits] = useState<ChatSearchHit[] | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const inputRef = useRef<HTMLInputElement>(null)
 
-  useEffect(() => {
-    if (!open) return
-    setError(null)
-    setTimeout(() => inputRef.current?.focus(), 0)
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') onClose()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [open, onClose])
-
-  if (!open) return null
-
-  const run = async (): Promise<void> => {
-    const q = query.trim()
+  const runQuery = async (raw: string): Promise<void> => {
+    const q = raw.trim()
     if (!q) return
     setBusy(true)
     setError(null)
@@ -62,6 +50,26 @@ export function SearchPanel({ open, onClose, cfg, onJump }: Props): React.JSX.El
       setBusy(false)
     }
   }
+
+  useEffect(() => {
+    if (!open) return
+    const seed = initialQuery ?? ''
+    setQuery(seed)
+    setHits(null)
+    setError(null)
+    setTimeout(() => inputRef.current?.focus(), 0)
+    if (seed.trim()) void runQuery(seed)
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') onClose()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, initialQuery, onClose])
+
+  if (!open) return null
+
+  const run = (): Promise<void> => runQuery(query)
 
   const nameOf = (id: string): string => cfg.accounts[id]?.name ?? id
 

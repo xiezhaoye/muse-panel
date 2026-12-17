@@ -136,7 +136,8 @@ app.whenReady().then(async () => {
   assert.match(a0, /模拟演练回复/)
   assert.match(a0, /第一行/)
   assert.match(a0, /const n = 1/)
-  assert.match(a0, /本轮回复结束/)
+  assert.match(a0, /这条回复只存在于本机模拟通道/)
+  assert.ok(!/本轮回复结束|同步历史|在线/.test(a0), '聊天列不应显示在线/本轮回复结束/同步历史')
   for (const acc of ['a1', 'a3']) {
     const text = await chatText(acc)
     assert.doesNotMatch(text, /第一行|模拟演练回复/)

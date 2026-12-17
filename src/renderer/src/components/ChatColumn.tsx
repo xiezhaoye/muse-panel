@@ -14,14 +14,6 @@ interface Props {
   onSeen?: (messageId: string) => void
 }
 
-const CONNECTION_LABEL: Record<string, string> = {
-  connecting: '连接中',
-  online: '在线',
-  offline: '离线',
-  'login-required': '需重新登录',
-  unknown: '状态未知'
-}
-
 const ATTACH_LABEL: Record<AttachmentInfo['kind'], string> = {
   image: '图片',
   file: '文件',
@@ -444,9 +436,6 @@ export function ChatColumn({ account, visible, lightChat, onOpenWeb, onSeen }: P
   const messages = snap?.messages ?? []
   const subtasks = snap?.subtasks ?? []
   const local = snap?.local ?? []
-  const turnEntries = Object.entries(snap?.turns ?? {})
-  const latestTurn = turnEntries.length ? turnEntries[turnEntries.length - 1][1] : null
-  const conn = snap?.connection ? CONNECTION_LABEL[snap.connection] ?? snap.connection : '未连接'
   const busy = sending || local.some((s) => s.phase === 'observed' || s.phase === 'submitted')
   const streaming =
     messages.some((m) => m.role === 'assistant' && !m.ended) || subtasks.some((s) => !s.ended)
@@ -486,14 +475,6 @@ export function ChatColumn({ account, visible, lightChat, onOpenWeb, onSeen }: P
         </div>
       ) : (
         <>
-          <div className="chat-status">
-            <span className={`chat-conn ${snap.connection ?? 'unknown'}`}>{conn}</span>
-            {snap.syncing && <span className="chat-sync">待核对</span>}
-            {latestTurn && <span className="chat-turn">{latestTurn}</span>}
-            <button className="chat-link" onClick={() => void syncNow()}>
-              同步历史
-            </button>
-          </div>
           {hasApproval && (
             <div className="chat-approval-bar">
               <span>等待审批 · 需要到完整网页里处理</span>

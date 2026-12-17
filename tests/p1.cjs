@@ -84,6 +84,9 @@ app.whenReady().then(async () => {
   assert.ok(structure.placeholder.length > 0, '输入框缺少占位文案')
   const bubbleBg = await run(`getComputedStyle(document.querySelector('${col} .chat-msg.assistant')).backgroundColor`)
   assert.equal(bubbleBg, 'rgb(230, 231, 233)', '助手回复气泡应使用原网页的灰色底 #e6e7e9')
+  assert.equal(await run(`!!document.querySelector('${col} .chat-status')`), false, '聊天列状态栏已删除')
+  assert.equal(await run(`!!document.querySelector('button[aria-label="状态总览"]')`), false, '状态总览按钮已删除')
+  assert.equal(await run(`!!document.querySelector('.group-search .group-search-btn')`), true, '跨组搜索应移到分组顶部')
 
   // 加号只打开本列文件选择，绝不切换到完整网页/创建 webview
   const plusCheck = await run(`(() => {
