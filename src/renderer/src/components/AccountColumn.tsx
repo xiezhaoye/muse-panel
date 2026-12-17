@@ -243,7 +243,7 @@ export function AccountColumn(p: Props): React.JSX.Element {
   const confirmSleep = async (): Promise<void> => {
     setMenuOpen(false)
     if (a.sleeping) return
-    if (await window.panel.confirm(`让「${a.name}」休眠？\n会断开轻量聊天连接；切回「工作」时自动重连（不用重新登录）。`)) p.onChange((x) => (x.sleeping = true))
+    if (await window.panel.confirm(`让「${a.name}」休眠？\n会断开网关连接；切回「工作」时自动重连（不用重新登录）。`)) p.onChange((x) => (x.sleeping = true))
   }
 
 

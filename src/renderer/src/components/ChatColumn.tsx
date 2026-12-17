@@ -596,7 +596,7 @@ function AttachmentCards({
     )
   }
   if (!hasAttachment) return null
-  return <div className="chat-attach">含附件或内容（轻量列仅提示）</div>
+  return <div className="chat-attach">含附件或内容（仅提示）</div>
 }
 
 export function ChatColumn({ account, visible, onSeen }: Props): React.JSX.Element {
@@ -1258,7 +1258,7 @@ export function ChatColumn({ account, visible, onSeen }: Props): React.JSX.Eleme
         <div className="chat-placeholder chat-detect">
           <div className="chat-typing">
             <TypingDots />
-            <span>{connectSlow ? '正在连接轻量通道（云端会话唤醒可能需要 10–15 秒）…' : '正在检测登录状态…'}</span>
+            <span>{connectSlow ? '正在连接网关（云端会话唤醒可能需要 10–15 秒）…' : '正在检测登录状态…'}</span>
           </div>
         </div>
       ) : !snap.available && !visible ? (

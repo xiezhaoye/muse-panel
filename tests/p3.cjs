@@ -110,6 +110,12 @@ app.whenReady().then(async () => {
   assert.ok(approvalText.includes('打开官方网页处理'), '应提供独立官方网页入口')
   assert.equal(await run(`!!document.querySelector('${col} .chat-approval-bar .chat-approval-btn')`), true)
 
+  // 5) 组名右键菜单：点击主界面（背景遮罩）应收起菜单
+  await run(`document.querySelector('.tab').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 90, clientY: 160 }))`)
+  assert.ok(await waitFor(async () => await run(`!!document.querySelector('.ctxmenu')`), 2500), '组名右键菜单未弹出')
+  await run(`document.querySelector('.ctx-backdrop').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))`)
+  assert.ok(await waitFor(async () => await run(`!document.querySelector('.ctxmenu')`), 2500), '点击主界面后组名右键菜单应收起')
+
   console.log('PASS')
   app.exit(0)
 }).catch((e) => {

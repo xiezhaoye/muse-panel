@@ -140,7 +140,7 @@ app.whenReady().then(async () => {
   const quoted = await run(`document.querySelector('${col} .chat-input').value`)
   assert.ok(quoted.startsWith('> 引用：'), '引用应插入输入框提示')
   assert.ok(quoted.includes('模拟演练'), '引用内容包含被引用消息')
-  assert.ok(quoted.includes('真实消息会通过轻量通道直接发送。'), '引用应包含整条消息（不能截断）')
+  assert.ok(quoted.includes('真实消息会通过网关直接发送。'), '引用应包含整条消息（不能截断）')
   assert.equal(await run(`document.activeElement === document.querySelector('${col} .chat-input')`), true, '引用后输入框应聚焦')
   await setText('')
 

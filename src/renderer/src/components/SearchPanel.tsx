@@ -90,7 +90,7 @@ export function SearchPanel({ open, initialQuery, onClose, cfg, onJump }: Props)
               ref={inputRef}
               className="search-input"
               value={query}
-              placeholder="搜索已连接轻量聊天列的已加载消息…"
+              placeholder="搜索已连接列的已加载消息…"
               spellCheck={false}
               onChange={(e) => setQuery(e.target.value)}
               onKeyDown={(e) => {

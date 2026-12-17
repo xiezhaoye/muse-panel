@@ -69,11 +69,13 @@ function TabItem(p: {
             {p.busy > 0 && <i className="dot busy" />}
             {(p.alerts?.approval ?? 0) > 0 && <i className="dot approval" title="等待审批" />}
             {(p.alerts?.unread ?? 0) > 0 && (
-              <span className="tab-unread" title="未读新消息">
-                {p.alerts!.unread}
+              <span className="tab-unread" title={`${p.alerts!.unread} 条未读新消息`}>
+                {p.alerts!.unread > 99 ? '99+' : p.alerts!.unread} 未读
               </span>
             )}
-            {p.tab.accountIds.length}
+            <span className="tab-acc-count" title={`本组 ${p.tab.accountIds.length} 个账号`}>
+              {p.tab.accountIds.length}
+            </span>
           </span>
         </>
       )}
@@ -130,7 +132,9 @@ export function TabBar(p: Props): React.JSX.Element {
         ＋ 新建组
       </button>
       {ctx && (
-        <div className="ctxmenu" style={{ left: ctx.x, top: ctx.y }}>
+        <>
+          <div className="ctx-backdrop" onPointerDown={() => setCtx(null)} onContextMenu={(e) => { e.preventDefault(); setCtx(null) }} />
+          <div className="ctxmenu" style={{ left: ctx.x, top: ctx.y }}>
           <button
             className="menu-item"
             onClick={() => {
@@ -195,7 +199,8 @@ export function TabBar(p: Props): React.JSX.Element {
             </span>
             <span className="mi-main">删除</span>
           </button>
-        </div>
+          </div>
+        </>
       )}
     </nav>
   )

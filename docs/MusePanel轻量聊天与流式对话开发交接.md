@@ -108,6 +108,16 @@ Muse Panel 现在**只有轻量聊天模式**：每列由主进程直连 Muse �
 - **M1 网络备注**：用户确认 M1 的 mihomo 中 `metaaivm.com` 已配置走 `Proxies`；我们的只读复测仍观察到 M1 直连/经代理对 `hatch.metaaivm.com` WebSocket 升级返回 401（M4 同账号可 101），判断与 mihomo 当前节点/链路出口有关（需换可用节点或让 Muse 相关域名走可握手线路）；App 已能正确提示并重试。
 - **测试**：m1/M4 单测 **81/81**；M4 Electron 回归（login-window/p1/p2/p3/p3-unconnected/chat/chat8/pages）全 PASS。
 
+### 0.3.9 M1 反馈修复（2026-12-17 晚）
+- **生成物读取失败真正根因（修复）**：聊天列挂载时为所有可见 Markdown 卡片并发调用 `chat.resourceText` → 同时发起多条 `GET /fs/raw` → 网关/代理连接被对端以 1006 断开（随后 fallback HTTP 域名不可解析，错误被覆盖成笼统「读取文件失败」，点重试时连接已断/再次并发仍失败）。修复：
+  - `LightweightChatTransport.fetchResource` 按账号**串行队列**（`resourceQueues`）执行，逐个取回 `/fs/raw`，不再并发压垮连接；
+  - 保留主路径（daemon `/fs/raw`）错误，不被回退 HTTP 的 DNS 失败掩盖；`RESOURCE_HTTP_<code>` → `读取文件失败（HTTP code）`、`RESOURCE_FETCH_FAILED` → `文件暂时无法读取，请稍后重试`；
+  - M1 真实 app IPC 复测 Emma（`amxn9c0z1`）7 个 Markdown 附件并发自动加载：连接保持 online，`resourceText` 连续 3 次成功读取 3669 字节，无 ws-close。
+- **去掉「轻量/Web 版」措辞，统一称「网关」**：用户可见文案 `连接轻量网关失败`→`网关连接失败`、`正在连接轻量通道`→`正在连接网关`、`当前未启用轻量聊天通道…`→`网关当前未启用。`、`轻量通道尚未连接…`→`网关尚未连接或尚不可用，请点击「加载」重试。`、休眠确认/搜索占位/附件提示/模拟通道说明等同步去掉「轻量」；不再区分“轻量版/Web 版”。
+- **组名数字徽标**：原来只有数字（`未读 N` 的 badge 无标签），现改为 **`N 未读`**（tooltip 「N 条未读新消息」）；组内账号数单独加 `.tab-acc-count` 并带 tooltip「本组 N 个账号」，避免混淆。
+- **组名右键菜单不收起**：为右键菜单添加全屏透明遮罩 `.ctx-backdrop`（z-index 55，菜单 60），点击主界面任意处（pointerdown / 右键）立即收起；保留原 Esc/窗口失焦/外部 pointerdown 关闭逻辑；`tests/p3.cjs` 增加右键菜单 → 点击遮罩收起断言。
+- **测试**：m1/M4 单测 **82/82**（新增 `/fs/raw` 串行队列测试：并发 3 个资源读取 maxActive=1 且成功）；M4 Electron 回归 `login-window/p1/p2/p3/p3-unconnected/chat/chat8/pages` 全 PASS。M1 app IPC 复测 Markdown 读取成功。
+
 ## 0.4 当前残留限制 / 未完成（Panel 侧，非本轮阻断）
 - **审批入口**：聊天列内审批提示「等待审批 · 请在 muse.ai 官方网页处理」，并提供「打开官方网页处理」按钮打开独立官方窗口人工处理（不自动审批、不嵌入聊天列）；仍无应用内审批决策 UI。
 - **真实异常与稳定性**：已实测底层连接断开/重连 8.6s 历史一致、半条回复强退重启补齐、多设备真实接收与归属、冷唤醒 12.5–13.4s、23.4 分钟持续观察（见 0.3.5）；未做物理断网（改用关闭底层 WebSocket 模拟）与 2 小时长测（用户要求不再追加长测）；真实发送后续仍需逐条授权（本轮 P2 授权范围内完成测试短消息）。

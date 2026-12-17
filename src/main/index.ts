@@ -522,12 +522,16 @@ function registerIpc(): void {
   // 生成物预览/下载：只接受不透明 resourceId，由主进程经当前轻量连接只读取回文件。
   const resourceErrorText = (err: unknown): string => {
     const msg = err instanceof Error ? err.message : String(err)
+    if (process.env.MUSE_PANEL_CHAT_LOG) console.error('[resource-error]', msg.slice(0, 300))
     if (msg.includes('RESOURCE_NOT_FOUND')) return '附件已不可用或已过期，请同步历史后重试'
     if (msg.includes('NOT_CONNECTED') || msg.includes('GATEWAY_CLOSED') || msg.includes('STALE_BINDING')) {
       return '当前未连接，无法读取文件'
     }
     if (msg.includes('RESOURCE_TOO_LARGE') || msg.includes('GATEWAY_RESPONSE_TOO_LARGE')) return '文件过大，无法读取'
     if (msg.includes('RESOURCE_HTTP_404') || msg.includes('RESOURCE_HTTP_410')) return '文件不存在或已失效'
+    const httpMatch = /RESOURCE_HTTP_(\d+)/.exec(msg)
+    if (httpMatch) return `读取文件失败（HTTP ${httpMatch[1]}）`
+    if (msg.includes('RESOURCE_FETCH_FAILED')) return '文件暂时无法读取，请稍后重试'
     if (msg.includes('RESOURCE_URL_NOT_ALLOWED') || msg.includes('RESOURCE_URL_INVALID')) return '文件地址不在允许范围'
     if (msg.includes('RESOURCE_UNSUPPORTED')) return '当前通道不支持读取文件'
     if (msg.includes('UNKNOWN_ACCOUNT')) return '账号不存在'

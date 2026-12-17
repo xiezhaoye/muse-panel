@@ -234,6 +234,8 @@ export class LightweightChatTransport implements ChatTransport {
   private states = new Map<string, State>()
   private epochs = new Map<string, number>()
   private unresolvedByAccount = new Map<string, Map<string, UnresolvedSend>>()
+  /** 生成物读取按账号串行：避免同时发起多条 /fs/raw 大响应导致网关连接被对端断开 */
+  private resourceQueues = new Map<string, Promise<void>>()
   private logFn: (kind: string, extra?: Record<string, unknown>) => void
   private opts: LightweightChatTransportOptions
 
@@ -1920,6 +1922,27 @@ export class LightweightChatTransport implements ChatTransport {
     resourceId: string,
     opts: { maxBytes?: number } = {}
   ): Promise<{ bytes: Uint8Array; mime: string; name: string; size: number }> {
+    const accountId = binding.accountId
+    const prev = this.resourceQueues.get(accountId) ?? Promise.resolve()
+    const run = prev.then(
+      () => this.fetchResourceOnce(binding, resourceId, opts),
+      () => this.fetchResourceOnce(binding, resourceId, opts)
+    )
+    this.resourceQueues.set(
+      accountId,
+      run.then(
+        () => {},
+        () => {}
+      )
+    )
+    return run
+  }
+
+  private async fetchResourceOnce(
+    binding: Binding,
+    resourceId: string,
+    opts: { maxBytes?: number } = {}
+  ): Promise<{ bytes: Uint8Array; mime: string; name: string; size: number }> {
     const st = this.channel(binding)
     const client = st.client
     if (!client || !st.connected) throw new Error('NOT_CONNECTED')
@@ -1938,7 +1961,8 @@ export class LightweightChatTransport implements ChatTransport {
       const bytes = Uint8Array.from(atob(ref.dataBase64), (c) => c.charCodeAt(0))
       return finish(bytes, ref.mime)
     }
-    let lastErr: unknown
+    let daemonErr: Error | null = null
+    let fallbackErr: Error | null = null
     if (ref.rel) {
       try {
         const res = await client.http({
@@ -1952,11 +1976,11 @@ export class LightweightChatTransport implements ChatTransport {
           const bytes = res.bytes ?? new TextEncoder().encode(res.text ?? '')
           return finish(bytes, header)
         }
-        lastErr = new Error(`RESOURCE_HTTP_${res.status}`)
+        daemonErr = new Error(`RESOURCE_HTTP_${res.status}`)
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e)
         if (msg === 'GATEWAY_RESPONSE_TOO_LARGE') throw new Error('RESOURCE_TOO_LARGE')
-        lastErr = new Error(msg)
+        daemonErr = new Error(msg)
       }
     }
     if (ref.url) {
@@ -1964,10 +1988,11 @@ export class LightweightChatTransport implements ChatTransport {
         const r = await this.fetchUrlResource(st.accountId, ref.url, maxBytes)
         return finish(r.bytes, r.contentType)
       } catch (e) {
-        lastErr = e instanceof Error ? e : new Error(String(e))
+        fallbackErr = e instanceof Error ? e : new Error(String(e))
       }
     }
-    throw lastErr instanceof Error ? lastErr : new Error('RESOURCE_UNAVAILABLE')
+    // 优先保留主路径（网关 /fs/raw）的错误，避免被回退 HTTP 的 DNS 失败掩盖真实原因
+    throw daemonErr ?? fallbackErr ?? new Error('RESOURCE_UNAVAILABLE')
   }
 
   async cancel(binding: Binding): Promise<boolean> {
@@ -2040,6 +2065,7 @@ export class LightweightChatTransport implements ChatTransport {
   removeAccount(accountId: string): void {
     this.closeAccount(accountId)
     this.unresolvedByAccount.delete(accountId)
+    this.resourceQueues.delete(accountId)
   }
 
   releaseAccount(accountId: string): void {
@@ -2050,6 +2076,7 @@ export class LightweightChatTransport implements ChatTransport {
     for (const id of [...this.states.keys()]) this.closeAccount(id)
     this.states.clear()
     this.unresolvedByAccount.clear()
+    this.resourceQueues.clear()
   }
 
   /** 测试/诊断用：查看各缓存与资源计数（不含正文/凭据） */

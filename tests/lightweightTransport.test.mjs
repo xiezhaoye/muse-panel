@@ -1397,3 +1397,42 @@ test('连接失败与重试：GATEWAY_WS_ERROR 给出可读提示，retry 强制
   manager.dispose()
   transport.dispose()
 })
+
+test('生成物读取按账号串行：并发读取多个 /fs/raw 不同时发起，避免网关连接被断开', async () => {
+  const { hub, transport, manager } = setup()
+  const files = ['a', 'b', 'c'].map((x) => ({ rel: `workspace/test/${x}.md`, text: `# ${x}\n内容${x}` }))
+  for (const f of files) hub.setResourceFile(f.rel, f.text, 'text/markdown')
+  hub.setHistory('bob', [
+    historyEvent('message.user', 'u-serial', '给我文件', 1),
+    historyEvent('message.assistant', 'm-serial', '好了', 2, {}, {
+      presentations: files.map((f) => ({
+        kind: 'file',
+        path: `sandbox://${f.rel}`,
+        mime_type: 'text/markdown',
+        label: f.rel.split('/').pop(),
+        byte_len: f.text.length
+      }))
+    })
+  ])
+  let active = 0
+  let maxActive = 0
+  hub.setHttpHandler('bob', async (init) => {
+    if (String(init.path ?? '').startsWith('/fs/raw/')) {
+      active++
+      maxActive = Math.max(maxActive, active)
+      await wait(40)
+      active--
+    }
+    return undefined
+  })
+  await manager.setVisible('bob', true)
+  await waitFor(() => (manager.snapshot('bob').messages.find((m) => m.messageId === 'm-serial')?.attachments?.length ?? 0) === 3)
+  const ids = manager.snapshot('bob').messages.find((m) => m.messageId === 'm-serial').attachments.map((a) => a.resourceId)
+  assert.equal(ids.every(Boolean), true)
+  const results = await Promise.all(ids.map((rid) => manager.readResource('bob', rid, { maxBytes: 1024 * 1024 })))
+  assert.equal(results.length, 3)
+  assert.equal(maxActive, 1, '同一账号的 /fs/raw 读取应串行（并发会触发对端断开连接）')
+  assert.deepEqual(results.map((r) => new TextDecoder().decode(r.bytes)).sort(), files.map((f) => f.text).sort())
+  manager.dispose()
+  transport.dispose()
+})

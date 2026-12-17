@@ -211,10 +211,10 @@ export class ChatManager {
     void accountId
     const ch = this.opts.channel()
     if (ch === 'none') {
-      return '当前未启用轻量聊天通道：请在「设置 → 通用 → 轻量通道」选择「真实轻量」或「模拟演练」。'
+      return '网关当前未启用。'
     }
-    if (ch === 'lightweight') return '轻量通道尚未连接或尚不可用，请重新切换到轻量聊天。'
-    return '模拟通道尚未连接，请重新切换到轻量聊天。'
+    if (ch === 'lightweight') return '网关尚未连接或尚不可用，请点击「加载」重试。'
+    return '模拟通道尚未连接。'
   }
 
   snapshot(accountId: string): ChatSnapshot {
@@ -376,13 +376,13 @@ export class ChatManager {
             : msg.startsWith('CONVERSATION_CHANGED')
               ? '主会话标识已变化（CONVERSATION_CHANGED）：已暂停发送并隔离旧会话，请核对后重试。'
               : msg.startsWith('LOGIN_REQUIRED')
-                ? '登录已失效（LOGIN_REQUIRED）：请重新登录后再使用轻量聊天。'
+                ? '登录已失效（LOGIN_REQUIRED）：请重新登录后再使用。'
                 : '无法核对当前登录身份（IDENTITY_UNKNOWN）：已暂停发送，请重新登录或稍后重试。'
         this.log(entry.accountId, 'identity-blocked')
       } else if (msg.startsWith('GATEWAY_RV_CHALLENGE_UNSUPPORTED')) {
-        entry.error = '云端会话要求恢复挑战（RV challenge），当前轻量通道暂不支持；请在官方网页处理或联系支持。'
+        entry.error = '云端会话要求恢复挑战（RV challenge），当前网关暂不支持；请在官方网页处理或联系支持。'
       } else if (/^GATEWAY_(WS_ERROR|WS_CLOSED|WS_OPEN_TIMEOUT|UNREACHABLE|NOT_CONNECTED)/.test(msg)) {
-        entry.error = `连接轻量网关失败（${msg}）：可能是网络或代理问题，请点击「加载」重试。`
+        entry.error = `网关连接失败（${msg}）：可能是网络或代理问题，请点击「加载」重试。`
       } else if (msg.startsWith('GATEWAY_NO_VM') || msg.startsWith('GATEWAY_NO_TOKEN')) {
         entry.error = `无法获取云端会话地址（${msg}）：请点击「加载」重试。`
       } else {
@@ -433,7 +433,7 @@ export class ChatManager {
     input: PendingAttachmentInput
   ): Promise<{ ok: boolean; error?: string; snapshot: ChatSnapshot }> {
     const entry = this.ensureEntry(accountId)
-    if (!entry) return Promise.resolve({ ok: false, error: '尚无可用轻量通信通道', snapshot: this.snapshot(accountId) })
+    if (!entry) return Promise.resolve({ ok: false, error: '网关尚不可用', snapshot: this.snapshot(accountId) })
     return this.enqueue(entry, async () => {
       const fail = (error: string) => ({ ok: false, error, snapshot: this.build(accountId, entry) })
       if (entry.attachments.size >= ATTACHMENT_LIMITS.maxFiles) return fail(`最多一次附加 ${ATTACHMENT_LIMITS.maxFiles} 个文件`)
@@ -469,7 +469,7 @@ export class ChatManager {
 
   send(accountId: string, text: string, resendOf?: string): Promise<{ ok: boolean; error?: string; snapshot: ChatSnapshot }> {
     const entry = this.ensureEntry(accountId)
-    if (!entry) return Promise.resolve({ ok: false, error: '尚无可用轻量通信通道', snapshot: this.snapshot(accountId) })
+    if (!entry) return Promise.resolve({ ok: false, error: '网关尚不可用', snapshot: this.snapshot(accountId) })
     return this.enqueue(entry, async () => {
       const fail = (error: string) => ({ ok: false, error, snapshot: this.build(accountId, entry) })
       if (!entry.session || !entry.stop) await this.resume(entry)
@@ -715,7 +715,7 @@ export class ChatManager {
     title?: string
   ): Promise<{ ok: boolean; error?: string; snapshot: ChatSnapshot }> {
     const entry = this.ensureEntry(accountId)
-    if (!entry) return Promise.resolve({ ok: false, error: '尚无可用轻量通信通道', snapshot: this.snapshot(accountId) })
+    if (!entry) return Promise.resolve({ ok: false, error: '网关尚不可用', snapshot: this.snapshot(accountId) })
     return this.enqueue(entry, async () => {
       const fail = (error: string) => ({ ok: false, error, snapshot: this.build(accountId, entry) })
       if (!entry.session || !entry.stop) await this.resume(entry)
@@ -815,7 +815,7 @@ export class ChatManager {
     conversationId: string
   ): Promise<{ ok: boolean; error?: string; snapshot: ChatSnapshot }> {
     const entry = this.ensureEntry(accountId)
-    if (!entry) return Promise.resolve({ ok: false, error: '尚无可用轻量通信通道', snapshot: this.snapshot(accountId) })
+    if (!entry) return Promise.resolve({ ok: false, error: '网关尚不可用', snapshot: this.snapshot(accountId) })
     return this.enqueue(entry, async () => {
       const r = await this.doSwitchSession(entry, String(conversationId ?? 'main'))
       return { ...r, snapshot: this.build(accountId, entry) }
@@ -828,7 +828,7 @@ export class ChatManager {
     title?: string
   ): Promise<{ ok: boolean; error?: string; snapshot: ChatSnapshot }> {
     const entry = this.ensureEntry(accountId)
-    if (!entry) return Promise.resolve({ ok: false, error: '尚无可用轻量通信通道', snapshot: this.snapshot(accountId) })
+    if (!entry) return Promise.resolve({ ok: false, error: '网关尚不可用', snapshot: this.snapshot(accountId) })
     return this.enqueue(entry, async () => {
       const fail = (error: string) => ({ ok: false, error, snapshot: this.build(accountId, entry) })
       if (!entry.session || !entry.stop) await this.resume(entry)

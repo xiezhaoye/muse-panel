@@ -511,7 +511,9 @@ body.dnd-active .webview-holder { pointer-events: none; } /* 拖拽时 webview �
 .chat-attach { margin-top: 6px; border: 1px dashed var(--line); background: none; border-radius: 8px; padding: 3px 8px; font-size: 11px; color: var(--muted); }
 .chat-attach:hover { color: var(--accent); border-color: var(--accent); }
 .dot.approval { background: var(--warn); }
-.tab-unread { font-size: 10px; font-weight: 700; color: #fff; background: var(--accent); border-radius: 999px; padding: 0 4px; line-height: 14px; }
+.tab-unread { font-size: 9.5px; font-weight: 700; color: #fff; background: var(--accent); border-radius: 999px; padding: 0 5px; line-height: 14px; white-space: nowrap; }
+.tab-acc-count { color: var(--muted); }
+.ctx-backdrop { position: fixed; inset: 0; z-index: 55; }
 
 /* ---------- 弹层：状态总览 / 跨组搜索（P2） ---------- */
 .modal-mask { position: fixed; inset: 0; z-index: 70; background: rgba(0, 0, 0, .28); display: flex; align-items: center; justify-content: center; padding: 24px; }

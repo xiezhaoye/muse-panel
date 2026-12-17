@@ -22,7 +22,7 @@ test('关闭模拟通道：明确不可用并说明原因，不产生会话', as
   const snap = manager.snapshot('a1')
   assert.equal(snap.available, false)
   assert.equal(snap.transport, 'none')
-  assert.match(snap.reason, /当前未启用轻量聊天通道/)
+  assert.match(snap.reason, /网关当前未启用/)
   const r = await manager.send('a1', '你好')
   assert.equal(r.ok, false)
   assert.equal(r.snapshot.available, false)
@@ -169,7 +169,7 @@ test('轻量通道关闭时不再提供完整网页兜底：明确不可用且�
   const snap = manager.snapshot('a1')
   assert.equal(snap.available, false)
   assert.equal(snap.transport, 'none')
-  assert.match(snap.reason, /当前未启用轻量聊天通道/)
+  assert.match(snap.reason, /网关当前未启用/)
   const r = await manager.send('a1', '你好')
   assert.equal(r.ok, false)
   assert.equal(r.snapshot.available, false)
@@ -206,7 +206,7 @@ test('跨账号搜索：命中实时窗口与更早分页，按时间倒序返�
 test('真实轻量通道：未注入通道实现时明确不可用；注入后走 lightweight 标记', async () => {
   const noneHost = new ChatManager({ channel: () => 'lightweight', onSnapshot: () => {} })
   assert.equal(noneHost.snapshot('a1').available, false)
-  assert.match(noneHost.snapshot('a1').reason, /轻量通道尚未连接或尚不可用/)
+  assert.match(noneHost.snapshot('a1').reason, /网关尚未连接或尚不可用/)
   noneHost.dispose()
 
   const mock = new MockChatTransport()
