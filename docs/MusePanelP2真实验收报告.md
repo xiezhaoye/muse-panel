@@ -57,11 +57,11 @@
 
 ## 4. 自动化测试与构建
 
-- m1 与 M4：`tsc --noEmit` 通过；`node --test tests/*.test.mjs` **78/78** 通过；M4 `electron-vite build` 通过。
-- M4 Electron 回归：`tests/p1.cjs`、`tests/p2.cjs`、`tests/p3.cjs`、`tests/p3-unconnected.cjs`、`tests/chat.cjs`、`tests/chat8.cjs`、`tests/pages.cjs` 全部 PASS。
+- m1 与 M4：`tsc --noEmit` 通过；`node --test tests/*.test.mjs` **82/82** 通过（P2 后新增旁聊管理/登录窗/身份显示/重试/`fs/raw` 串行等测试）；M4 `electron-vite build` 通过。
+- M4 Electron 回归：`tests/login-window.cjs`、`tests/p1.cjs`、`tests/p2.cjs`、`tests/p3.cjs`、`tests/p3-unconnected.cjs`、`tests/chat.cjs`、`tests/chat8.cjs`、`tests/pages.cjs` 全部 PASS。
 - 真实只读验证：`RESOURCE REAL PASS`（生成物 `/fs/raw` 1910 字节）、`SESSIONS/UNREAD REAL PASS`（未读/会话列表/旁聊只读切换，零写入）。
 - 版本：`0.4.0`；产物已本地构建：`MusePanel_0.4.0_arm64.dmg`、`MusePanel_0.4.0_arm64.zip`（M1 `dist/`；可选项开发后需重新 `npm run dist` 再发布）。
-- **发布说明**：按用户指示，因网络原因**暂缓大文件上传**（R2/GitHub Release 的 dmg/zip 上传、landing 部署与 M4 正式 App 覆盖更新未执行）；代码提交已推送到 GitHub `origin/main`（`e2db104`），tag/Release 待大文件上传恢复后执行。已做本地打包 app 启动冒烟测试（0.4.0 进程正常启动）。
+- **发布说明**：按用户指示**暂缓发布**（R2/GitHub Release 的 dmg/zip 上传、landing 部署与 M4/M1 正式 App 覆盖更新未执行）；代码提交已推送到 GitHub `origin/main`（最新 `1c2fbad`，含 P2 后可选项与 M1 试用反馈修复），tag/Release 待用户确认后执行。已做本地打包 app 启动冒烟测试（0.4.0 进程正常启动）；M1 另有试用包 `/Applications/Muse Panel 试用.app`（最新代码，待用户复测）。
 
 ## 5. 持续观察结果（实际 23.4 分钟，用户要求以当前时间为准停止）
 
@@ -71,3 +71,14 @@
 - CPU：中位数 0%，结束 0%。
 - 缓存/消息：消息数全程 120（4×30 窗口）不增长；`recs=120, seqByMessage=120, pending=0, unresolved=0, verified=0, approvals=0, subBufChars=0` 前后一致；`resources=3, activeTools=3` 为真实历史状态、未增长。
 - 结论：4 账号真实轻量连接 23.4 分钟内无断线、无重连、无缓存/内存持续增长；作为本次长测结果记录，不再延长。
+
+
+## 6. P2 后续与 M1 试用反馈修复（2026-12-17 晚，0.3.6–0.3.9）
+
+- **旁聊管理（`aa37fb6`）**：Bob 真实完成改名→置顶→取消置顶→归档→恢复→删除（`SESSION ACTIONS REAL PASS`）；清理测试旁聊，残留 1 个早期归档旁聊因 `sessions.list` 不返回归档项且缺完整 id 无法删除（列表不可见）。
+- **登录窗口自动关闭（`59f032e`）**：`account:openLogin` 每秒轮询 `/api/auth/check`，取得 `viewer_id` 后自动关窗并调用 `chat.retry` 强制重新绑定；新增 `tests/login-window.cjs`。
+- **首次身份确认可读显示（`44ed681`）**：身份条显示 Panel 账号名 + `/identity` 的 `result.name`（Muse 身份名）+ 会话；`viewer_id` 仅悬停提示；会话菜单每次打开强制刷新旁聊并支持加载/失败重试（Admin 真实 21 会话：1 主 + 20 旁聊，均 200 有历史）。
+- **生成物并发读取根因修复（`c82e97a`/`3cba8e4`）**：多张 Markdown 卡片并发 `/fs/raw` 触发对端 1006 断开且 DNS 回退错误覆盖真实原因；改为按账号串行队列、保留主路径错误并新增 `RESOURCE_HTTP_<n>`/`RESOURCE_FETCH_FAILED` 提示；M1 真实 App IPC 复测 Emma 7 个附件连续读取 3669 字节成功且连接保持 online。
+- **界面与文案**：统一称「网关」（去除轻量/Web 版）；分组徽标改为 `N 未读`、账号数独立 `.tab-acc-count`；组名右键菜单加全屏遮罩点击即收起。
+- **网关唤醒**：`GatewayClient.connect` 每次重试前重新 `POST /api/hatch/vm/wake`（`vm_id`、`retry_count=attempt`、`connect_attempt_id`、`wake_trigger:'connect'`）；M1 现场只读复核出口 IP `174.136.205.80`，harness 依次连接 Bob 5.2s、yezhu 5.2s、Allen 16.7s（1 次 wake）均 online。此前 yezhu/Allen/Bob WS 升级 401/502 判断与 VM 休眠/出口/唤醒状态有关；M1 试用包已用最新代码重打并启动，等用户复测「加载」连接。
+- **测试**：m1/M4 `node --test` **82/82**；M4 Electron 回归 `login-window/p1/p2/p3/p3-unconnected/chat/chat8/pages` 全 PASS。

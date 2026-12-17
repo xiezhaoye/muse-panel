@@ -36,13 +36,13 @@ Muse Panel is a macOS desktop app. It puts multiple [muse.ai](https://muse.ai) a
 ### Lightweight chat (fixed mode)
 
 - **No account webviews**: each column talks to Muse's private gateway directly from the main process (Noise/HTTP-over-Noise), with no account webview created. Memory use is much lower (measured on M4: 4 lightweight columns ~218 MiB vs ~1311 MiB for 4 real web pages).
-- **Login**: adding an account opens its own dedicated login window; login state stays in that account's persistent partition. A "Sign in to Muse" entry only appears when the account is signed out or expired.
+- **Login**: adding an account opens its own dedicated login window; once signed in it closes automatically, reconnects the column, and stores state in that account's persistent partition. A "Sign in to Muse" entry only appears when the account is signed out or expired; connection failures show a readable reason with a **Load** retry.
 - **Messaging**: history load, live subscription, streaming replies, stop generation, message copy/quote, drafts persisted per account and session in renderer localStorage (never written to config.json). Unknown delivery states are never auto-resent; you can verify against history manually.
 - **Attachments**: up to 5 files, 25MB each, 50MB total. Attachments ≤8MB are sent inline (image/file base64); larger files are chunk-uploaded (`/fs/write`) and sent as `file_ref`. Failures before submission keep your input and never auto-resend.
 - **Generated files**: inline preview and download for images, Markdown and file cards (click an image to zoom, copy/download Markdown, save files through the system dialog). Reads are restricted to the `workspace/` subtree and size limits are enforced in the main process.
 - **Cards and interactions**: common presentation/widget options, title/subtitle, external links and link lists are parsed (links are validated as http/https in the main process before opening); complex native interactive cards (experience/widget_element, etc.) show a summary with an "Open official page" entry. Pending approvals show an "Open official page" button that opens a separate official window for manual handling; approvals are never automated.
 - **Multiple sessions / side chats**: switch between the main chat and side chats from the column header, see unread counts and create new side chats; side chats can also be renamed, pinned/unpinned, archived/restored and deleted. Messages are read and sent per session; switching is blocked while work is in flight or attachments are pending.
-- **First-time identity confirmation**: the first connection shows the login identity (`viewer_id`) and main conversation; sending is allowed only after you confirm. Later identity changes block sending and isolate old data until verified.
+- **First-time identity confirmation**: the first connection shows the panel alias, Muse identity name (`result.name` from `/identity`) and conversation; sending is allowed only after you confirm (`viewer_id` is shown on hover only). Later identity changes block sending and isolate old data until verified.
 - **Unread/read state**: `chat.mark_seen` is called while visible and `chat.unread_count` is read on sync; group alerts prefer the server unread count.
 - **Quota**: weekly quota bar and non-expiring quota in the header; scheduled refresh runs one offscreen window at a time in the main process and closes it immediately after reading.
 - **Streamlined UI**: lightweight chat only — no web chat mode, memory mode, or pin-page controls. Settings keep quota refresh interval, per-process memory/CPU and read-only reset date. The column ⚙ menu renames, sleeps (disconnects and frees resources, reconnects automatically) or removes an account. Cross-group search is available at the top of the sidebar.
@@ -74,7 +74,7 @@ xattr -dr com.apple.quarantine "/Applications/Muse Panel.app"
 
 - All settings, including groups and account names and order, are stored locally in `~/Library/Application Support/Muse Panel/config.json`.
 - Sign-in sessions are stored in `Partitions/` in the same folder. They stay on your Mac and never go through any third-party server.
-- Lightweight chat stores `lightweight-identities.json` (confirmed account identity baseline, 0600) and `lightweight-devices.json` (`node_id`, 0600) locally; drafts live in renderer localStorage. Logs contain only redacted identifiers, timings, event types and error codes — never message bodies or credentials.
+- Gateway chat stores `lightweight-identities.json` (confirmed account identity baseline/name, 0600) and `lightweight-devices.json` (`node_id`, 0600) locally; drafts live in renderer localStorage. Logs contain only redacted identifiers, timings, event types and error codes — never message bodies or credentials.
 - The app collects no usage data.
 
 ## Build from source
@@ -85,7 +85,7 @@ npm run dev        # development mode
 npm run dist       # build and package the dmg (into dist/)
 ```
 
-Built with Electron, React and TypeScript (electron-vite). Tests: `node --test tests/*.test.mjs` (unit/mock gateway) and Electron regressions `node_modules/.bin/electron tests/{chat,pages,p1,p2,p3,p3-unconnected}.cjs`.
+Built with Electron, React and TypeScript (electron-vite). Tests: `node --test tests/*.test.mjs` (82 unit/mock-gateway tests) and Electron regressions `node_modules/.bin/electron tests/{login-window,chat,pages,p1,p2,p3,p3-unconnected}.cjs`.
 
 ## License
 
