@@ -251,6 +251,7 @@ export class MockGatewayClient {
     this.connected = false
     this.closed = false
     this.sub = null
+    this.subDoneResolve = null
     this.calls = []
   }
 
@@ -274,8 +275,25 @@ export class MockGatewayClient {
       this.hub._removeSub(this.accountId, this.sub)
       this.sub = null
     }
+    this._finishSub()
     this.hub._removeClient(this.accountId, this)
     this.hub.closedClients++
+  }
+
+  _finishSub(result = { status: 200, headers: [], text: '', bytes: new Uint8Array(), json: () => ({}) }) {
+    const resolve = this.subDoneResolve
+    this.subDoneResolve = null
+    resolve?.(result)
+  }
+
+  /** 模拟服务端结束订阅流但底层 WebSocket 仍保持连接（公开测试用） */
+  endSubscription() {
+    if (this.sub) {
+      this.sub.active = false
+      this.hub._removeSub(this.accountId, this.sub)
+      this.sub = null
+    }
+    this._finishSub()
   }
 
   simulateDisconnect() {
@@ -290,6 +308,7 @@ export class MockGatewayClient {
     this.hub._removeClient(this.accountId, this)
     const cb = this.onClose
     this.onClose = null
+    this._finishSub()
     cb?.()
   }
 
@@ -460,6 +479,9 @@ export class MockGatewayClient {
     const subSid = init.body && typeof init.body.session_id === 'string' ? init.body.session_id : null
     const sub = { onData, active: true, client: this, sessionId: subSid }
     this.sub = sub
+    const done = new Promise((resolve) => {
+      this.subDoneResolve = resolve
+    })
     this.hub._addSub(this.accountId, sub)
     // 与真实网关一致：订阅流首条是 ack（含 session_id）
     const ack = ndjson({
@@ -477,10 +499,12 @@ export class MockGatewayClient {
     return {
       streamId: 1,
       status: 200,
+      done,
       cancel: () => {
         sub.active = false
         this.hub._removeSub(this.accountId, sub)
         if (this.sub === sub) this.sub = null
+        this._finishSub()
       }
     }
   }

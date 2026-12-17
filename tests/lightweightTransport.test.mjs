@@ -1436,3 +1436,29 @@ test('生成物读取按账号串行：并发读取多个 /fs/raw 不同时发�
   manager.dispose()
   transport.dispose()
 })
+
+test('订阅流服务端结束（底层 WS 未断）后自动重连并同步历史补齐', async () => {
+  const { hub, transport, manager } = setup()
+  await manager.setVisible('bob', true)
+  await waitFor(() => hub.activeSubscriptions('bob') === 1)
+  const beforeSubs = hub.subscribeRequests.length
+  const beforeMessages = manager.snapshot('bob').messages.length
+  hub.setHistory('bob', [
+    historyEvent('message.user', 'u-after-sub-end', '订阅结束后继续提问', 1),
+    historyEvent('message.assistant', 'm-after-sub-end', '重连后历史补齐回复', 2, {}, { reply_to_message_id: 'u-after-sub-end' })
+  ])
+  const client = [...hub.clients.get('bob')][0]
+  client.endSubscription()
+  await waitFor(() => hub.subscribeRequests.length >= beforeSubs + 1)
+  await waitFor(() => manager.snapshot('bob').messages.some((m) => m.messageId === 'm-after-sub-end'))
+  const snap = manager.snapshot('bob')
+  assert.ok(snap.messages.length >= beforeMessages + 2)
+  assert.equal(snap.messages.find((m) => m.messageId === 'u-after-sub-end')?.text, '订阅结束后继续提问')
+  assert.equal(snap.messages.find((m) => m.messageId === 'm-after-sub-end')?.text, '重连后历史补齐回复')
+  assert.equal(snap.connection, 'online')
+  // 重连后新订阅仍可继续接收实时事件
+  hub.pushEvent('bob', 'message.user', { message_id: 'u-live-2', display_text: '重连后实时消息', seq: 3 })
+  await waitFor(() => manager.snapshot('bob').messages.some((m) => m.messageId === 'u-live-2'))
+  manager.dispose()
+  transport.dispose()
+})

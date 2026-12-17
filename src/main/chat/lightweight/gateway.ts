@@ -278,6 +278,11 @@ export class GatewayClient {
             ch.status = decoded.status
             ch.headers = decoded.headers
             ch.headResolved = true
+            // 订阅流等长期流：超时只用于等待响应头，收到头后必须清除定时器，不能把长连接当成超时请求失败
+            if (ch.streaming && ch.timer) {
+              clearTimeout(ch.timer)
+              ch.timer = null
+            }
             ch.resolveHead({ status: decoded.status, headers: decoded.headers })
           }
           if (decoded.inline.length) this.deliver(ch, decoded.inline)
@@ -315,7 +320,10 @@ export class GatewayClient {
   private finish(ch: Channel): void {
     if (ch.finished) return
     ch.finished = true
-    if (ch.timer) clearTimeout(ch.timer)
+    if (ch.timer) {
+      clearTimeout(ch.timer)
+      ch.timer = null
+    }
     this.channels.delete(ch.streamId)
     const bytes = cat(...ch.parts)
     let decoded: string | null = null
@@ -337,7 +345,10 @@ export class GatewayClient {
   private failChannel(ch: Channel, err: Error): void {
     if (ch.finished) return
     ch.finished = true
-    if (ch.timer) clearTimeout(ch.timer)
+    if (ch.timer) {
+      clearTimeout(ch.timer)
+      ch.timer = null
+    }
     this.channels.delete(ch.streamId)
     if (!ch.headResolved) ch.rejectHead(err)
     ch.rejectDone(err)
@@ -430,11 +441,11 @@ export class GatewayClient {
     return ch.done
   }
 
-  /** 打开流式订阅（如 chat.subscribe）：返回 head（HTTP 响应头，通常 200）与 cancel */
+  /** 打开流式订阅（如 chat.subscribe）：返回 head（HTTP 响应头，通常 200）、cancel 与流结束/失败通知 done */
   async openStream(
     init: HttpRequestInit,
     onData: (d: Uint8Array) => void
-  ): Promise<{ streamId: number; status: number; cancel: () => void }> {
+  ): Promise<{ streamId: number; status: number; cancel: () => void; done: Promise<HttpResult> }> {
     if (!this.ws || this.closed) throw new Error('GATEWAY_NOT_CONNECTED')
     const streamId = ++this.streamSeq
     const hasBody = init.body !== undefined && init.body !== null
@@ -442,6 +453,7 @@ export class GatewayClient {
     const headers = [...DEFAULT_HEADERS(hasBody), ...(init.headers ?? [])]
     const ch = this.makeChannel(streamId, true, onData, init.timeoutMs ?? 30_000) as Channel & {
       head: Promise<{ status: number; headers: Array<[string, string]> }>
+      done: Promise<HttpResult>
     }
     const appReq = encodeAppRequest({ verb: init.verb, path: init.path, headers, body: bodyBytes, endBody: true })
     try {
@@ -450,7 +462,7 @@ export class GatewayClient {
       this.failChannel(ch, e instanceof Error ? e : new Error(String(e)))
     }
     const head = await ch.head
-    return { streamId, status: head.status, cancel: () => this.cancelStream(streamId) }
+    return { streamId, status: head.status, cancel: () => this.cancelStream(streamId), done: ch.done }
   }
 
   cancelStream(streamId: number): void {

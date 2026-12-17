@@ -161,7 +161,7 @@ export interface GatewayLike {
   openStream(
     init: HttpRequestInit,
     onData: (d: Uint8Array) => void
-  ): Promise<{ streamId: number; status: number; cancel: () => void }>
+  ): Promise<{ streamId: number; status: number; cancel: () => void; done?: Promise<unknown> }>
 }
 
 interface State {
@@ -535,10 +535,11 @@ export class LightweightChatTransport implements ChatTransport {
       throw new Error('STALE_BINDING')
     }
     st.client = client
+    let subscription: { streamId: number; status: number; cancel: () => void; done?: Promise<unknown> } | null = null
     try {
       const conv = st.binding.conversationId ?? 'main'
       const subBody = conv !== 'main' ? { delta_stream: true, session_id: conv } : {}
-      await client.openStream(
+      subscription = await client.openStream(
         { verb: 'POST', path: '/chat/subscribe', body: subBody, timeoutMs: 20_000 },
         (d) => this.onSubData(st, gen, d)
       )
@@ -561,7 +562,23 @@ export class LightweightChatTransport implements ChatTransport {
     }
     st.connected = true
     this.startHeartbeat(st)
+    if (subscription?.done) {
+      const subDone = subscription.done
+      // 订阅流正常结束或被服务端重置时，底层 WebSocket 可能仍开着；必须主动重连并按历史补齐
+      subDone
+        .then(
+          () => this.onSubscriptionEnded(st, gen, client),
+          () => this.onSubscriptionEnded(st, gen, client)
+        )
+        .catch(() => {})
+    }
     this.emit(st, { event: 'connection.changed', state: 'online' })
+  }
+
+  private onSubscriptionEnded(st: State, gen: number, client: GatewayLike): void {
+    if (st.disposed || st.generation !== gen || st.client !== client || !st.connected) return
+    this.log(st.accountId, 'subscribe-ended')
+    this.onDisconnected(st, gen)
   }
 
   private onDisconnected(st: State, gen: number): void {
