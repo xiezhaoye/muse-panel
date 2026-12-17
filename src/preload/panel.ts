@@ -52,6 +52,7 @@ const api = {
       ipcRenderer.invoke('chat:attach', id, input),
     removeAttachment: (id: string, attachmentId: string): Promise<ChatSnapshot> => ipcRenderer.invoke('chat:removeAttachment', id, attachmentId),
     sync: (id: string): Promise<ChatSnapshot> => ipcRenderer.invoke('chat:sync', id),
+    retry: (id: string): Promise<ChatSnapshot> => ipcRenderer.invoke('chat:retry', id),
     verify: (id: string, sendId: string): Promise<ChatSnapshot> => ipcRenderer.invoke('chat:verify', id, sendId),
     confirmIdentity: (id: string): Promise<ChatSnapshot> => ipcRenderer.invoke('chat:confirmIdentity', id),
     markSeen: (id: string): Promise<ChatSnapshot> => ipcRenderer.invoke('chat:markSeen', id),

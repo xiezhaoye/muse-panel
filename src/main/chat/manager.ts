@@ -378,6 +378,10 @@ export class ChatManager {
         this.log(entry.accountId, 'identity-blocked')
       } else if (msg.startsWith('GATEWAY_RV_CHALLENGE_UNSUPPORTED')) {
         entry.error = '云端会话要求恢复挑战（RV challenge），当前轻量通道暂不支持；请在官方网页处理或联系支持。'
+      } else if (/^GATEWAY_(WS_ERROR|WS_CLOSED|WS_OPEN_TIMEOUT|UNREACHABLE|NOT_CONNECTED)/.test(msg)) {
+        entry.error = `连接轻量网关失败（${msg}）：可能是网络或代理问题，请点击「加载」重试。`
+      } else if (msg.startsWith('GATEWAY_NO_VM') || msg.startsWith('GATEWAY_NO_TOKEN')) {
+        entry.error = `无法获取云端会话地址（${msg}）：请点击「加载」重试。`
       } else {
         entry.error = `连接失败：${msg}`
       }
@@ -566,6 +570,29 @@ export class ChatManager {
       await this.syncInternal(entry)
       this.publishNow(entry)
       this.maybePause(entry)
+      return this.build(accountId, entry)
+    })
+  }
+
+  /** 强制重新连接（重绑会话）：用于登录完成、连接失败后点击「加载」等场景 */
+  retry(accountId: string): Promise<ChatSnapshot> {
+    const entry = this.ensureEntry(accountId)
+    if (!entry) return Promise.resolve(this.snapshot(accountId))
+    return this.enqueue(entry, async () => {
+      entry.stop?.()
+      entry.stop = undefined
+      entry.session = undefined
+      entry.binding = undefined
+      entry.older = []
+      entry.hasMoreHistory = true
+      entry.error = null
+      entry.serverUnread = undefined
+      entry.serverUnreadSeenAt = undefined
+      try {
+        entry.transport.releaseAccount?.(entry.accountId)
+      } catch {}
+      if (entry.visible) await this.resume(entry)
+      this.publishNow(entry)
       return this.build(accountId, entry)
     })
   }

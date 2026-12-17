@@ -336,7 +336,7 @@ function registerIpc(): void {
       height: 780,
       minWidth: 720,
       minHeight: 520,
-      title: `登录 ${acc?.name ?? id} - Muse Panel`,
+      title: `登录 ${acc?.name ?? id}（完成后自动关闭返回面板）`,
       parent: win ?? undefined,
       webPreferences: {
         partition: `persist:muse-${id}`,
@@ -364,8 +364,57 @@ function registerIpc(): void {
       return { action: 'deny' }
     })
     loginWindows.set(id, w)
+    const ses = session.fromPartition(`persist:muse-${id}`)
+    let authTimer: ReturnType<typeof setInterval> | null = null
+    let checking = false
+    let closing = false
+    const stopAuthWatch = (): void => {
+      if (authTimer) {
+        clearInterval(authTimer)
+        authTimer = null
+      }
+    }
+    const checkLoggedIn = async (): Promise<boolean> => {
+      try {
+        const res = await ses.fetch('https://muse.ai/api/auth/check', {
+          method: 'POST',
+          headers: { Origin: 'https://muse.ai', Referer: 'https://muse.ai/' },
+          cache: 'no-store',
+          signal: AbortSignal.timeout(5000)
+        })
+        if (res.status < 200 || res.status >= 300) return false
+        const text = await res.text()
+        let j: Record<string, unknown> | null = null
+        try {
+          j = JSON.parse(text) as Record<string, unknown>
+        } catch {}
+        const vid = j && (typeof j.viewer_id === 'string' ? j.viewer_id : typeof j.viewerId === 'string' ? j.viewerId : '')
+        return !!(vid && vid.trim())
+      } catch {
+        return false
+      }
+    }
+    // 登录完成后自动关闭登录窗口，回到 Panel（随后列会强制重新连接）
+    authTimer = setInterval(() => {
+      if (w.isDestroyed() || closing) {
+        stopAuthWatch()
+        return
+      }
+      if (checking) return
+      checking = true
+      void checkLoggedIn().then((ok) => {
+        checking = false
+        if (!ok || closing || w.isDestroyed()) return
+        closing = true
+        stopAuthWatch()
+        setTimeout(() => {
+          if (!w.isDestroyed()) w.close()
+        }, 700)
+      })
+    }, 1000)
     const promise = new Promise<void>((resolve) => {
       w.on('closed', () => {
+        stopAuthWatch()
         if (loginWindows.get(id) === w) loginWindows.delete(id)
         loginPromises.delete(id)
         resolve()
@@ -451,6 +500,7 @@ function registerIpc(): void {
   ipcMain.handle('chat:older', (e, id) => chatApi(e).loadOlder(knownAccount(id)))
   ipcMain.handle('chat:search', (e, query, limit) => chatApi(e).search(String(query ?? ''), Number(limit) || 50))
   ipcMain.handle('chat:confirmIdentity', (e, id) => chatApi(e).confirmIdentity(knownAccount(id)))
+  ipcMain.handle('chat:retry', (e, id) => chatApi(e).retry(knownAccount(id)))
   ipcMain.handle('chat:markSeen', (e, id) => chatApi(e).markSeen(knownAccount(id)))
   ipcMain.handle('chat:refreshUnread', (e, id) => chatApi(e).refreshUnread(knownAccount(id)))
   ipcMain.handle('chat:sessions', (e, id) => chatApi(e).listSessions(knownAccount(id)))

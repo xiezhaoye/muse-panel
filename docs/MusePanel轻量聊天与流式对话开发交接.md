@@ -96,6 +96,12 @@ Muse Panel 现在**只有轻量聊天模式**：每列由主进程直连 Muse �
 - **卡片链接列表与复杂 widget 降级**：`AttachmentInfo` 新增 `links?`（从 `items/results/sources/links/citations/entries/references/related_links` 提取 http/https 链接，去重、最多 8 条）与 `complex?`（`experience`/`widget_element` 或 `widget_type` 标识）；聊天列卡片渲染链接列表（打开经主进程校验）与「复杂交互卡片 · 应用内仅展示摘要，请在官方网页查看」+「打开官方网页」按钮；模拟演练新增「链接」触发用于 UI 回归。复杂专用交互协议仍未复刻。
 - **测试**：m1/M4 单测 **80/80**；M4 Electron 回归 `p1/p2/p3/p3-unconnected/chat/chat8/pages` 全 PASS（`p3.cjs` 新增链接列表与复杂卡片降级断言）。未做长测、未做大体积附件上传与生成测试。
 
+### 0.3.7 登录窗口与连接重试修复（2026-12-17 晚，M1 试用版反馈）
+- **登录窗口自动关闭**：`account:openLogin` 创建独立登录窗口后每秒轮询该账号分区 `POST https://muse.ai/api/auth/check`（带 Origin/Referer），返回 `viewer_id` 视为登录完成，约 0.7s 后自动关闭登录窗口并回到 Panel；窗口关闭后 Renderer 改为调用 `chat.retry` 强制重新绑定（不再只调用 `sync`）。窗口标题提示「完成后自动关闭返回面板」。
+- **连接失败/加载按钮修复**：新增 `ChatManager.retry(accountId)`（丢弃旧会话/传输状态并强制重新绑定，清理 error/older 后 resume）与 IPC `chat:retry`；聊天列「加载」按钮、登录完成后、自动登录流程都改用 `retry`（旧实现 `sync` 在无 session 时直接返回快照，点加载无变化）。`GATEWAY_WS_ERROR` 等网关错误映射为中文提示「连接轻量网关失败（…）：可能是网络或代理问题，请点击「加载」重试。」`GATEWAY_NO_VM/NO_TOKEN` 也有独立提示。
+- **测试**：新增 `tests/login-window.cjs`（隔离数据目录 + 拦截账号分区 https：未登录自动弹登录窗 → 模拟登录成功 `/api/auth/check` 返回 `viewer_id` → 登录窗自动关闭、主窗口保留，PASS）；`lightweightTransport` 新增连接失败/重试单测（旧 `sync` 无变化 vs `retry` 恢复在线与历史）。m1/M4 单测 **81/81**，M4 Electron 回归含 `login-window/p3/p3-unconnected/p1` 全部 PASS。
+- **M1 现场诊断**：修复后重新在 M1 打试用包 `/Applications/Muse Panel 试用.app`（显示名「Muse Panel 试用」，内部名仍 `Muse Panel` 以沿用现有登录目录，原 `/Applications/Muse Panel.app` 0.3.7 不动）。M1 上原 App 反馈的 `GATEWAY_WS_ERROR` 经只读自检复现：`/api/auth/check` 200、`/api/hatch/token` 200，但直连 `wss://hatch.metaaivm.com/v1/noise` 升级被服务端返回 401/1006（M4 同一账号同一 token 路径可 101 成功）；`curl` 经本机 mihomo 代理出口为 GCP IP，切换 5095 节点/本地代理仍 401，判断为 M1 当前代理/网络路由对 hatch WebSocket 的拦截，非 App 代码问题；界面已给出可读提示且「加载」可重试，网络恢复/换节点后即可连接。
+
 ## 0.4 当前残留限制 / 未完成（Panel 侧，非本轮阻断）
 - **审批入口**：聊天列内审批提示「等待审批 · 请在 muse.ai 官方网页处理」，并提供「打开官方网页处理」按钮打开独立官方窗口人工处理（不自动审批、不嵌入聊天列）；仍无应用内审批决策 UI。
 - **真实异常与稳定性**：已实测底层连接断开/重连 8.6s 历史一致、半条回复强退重启补齐、多设备真实接收与归属、冷唤醒 12.5–13.4s、23.4 分钟持续观察（见 0.3.5）；未做物理断网（改用关闭底层 WebSocket 模拟）与 2 小时长测（用户要求不再追加长测）；真实发送后续仍需逐条授权（本轮 P2 授权范围内完成测试短消息）。

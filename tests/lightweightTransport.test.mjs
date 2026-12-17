@@ -1368,3 +1368,30 @@ test('旁聊管理：重命名/置顶/归档/删除；当前旁聊删除切回�
   manager.dispose()
   transport.dispose()
 })
+
+test('连接失败与重试：GATEWAY_WS_ERROR 给出可读提示，retry 强制重连恢复在线与历史', async () => {
+  const hub = new MockGatewayHub()
+  hub.failConnects(1, 'GATEWAY_WS_ERROR')
+  hub.setHistory('bob', [historyEvent('message.user', 'retry-u1', '重连后的历史', 1)])
+  const transport = new LightweightChatTransport({
+    identityProvider: (id) => hub.identity(id),
+    createGateway: (id) => hub.createClient(id),
+    reconnectDelayMs: 12,
+    reconnectMaxDelayMs: 18,
+    log: () => {}
+  })
+  const manager = new ChatManager({ channel: () => 'lightweight', createTransport: () => transport, onSnapshot: () => {} })
+  await manager.setVisible('bob', true)
+  let snap = manager.snapshot('bob')
+  assert.equal(snap.available, false)
+  assert.match(snap.reason || '', /GATEWAY_WS_ERROR/)
+  assert.match(snap.reason || '', /加载/)
+  // 旧实现 sync 在无会话时直接返回快照（点击加载无变化）；新 retry 强制重新绑定
+  assert.equal((await manager.sync('bob')).available, false)
+  const retried = await manager.retry('bob')
+  assert.equal(retried.available, true)
+  assert.equal(retried.connection, 'online')
+  await waitFor(() => manager.snapshot('bob').messages.some((m) => m.messageId === 'retry-u1'))
+  manager.dispose()
+  transport.dispose()
+})

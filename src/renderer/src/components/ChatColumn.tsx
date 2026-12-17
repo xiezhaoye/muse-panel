@@ -731,7 +731,7 @@ export function ChatColumn({ account, visible, onSeen }: Props): React.JSX.Eleme
       try {
         await window.panel.openLogin(account.id)
         if (!alive) return
-        const s = await window.panel.chat.sync(account.id)
+        const s = await window.panel.chat.retry(account.id)
         if (alive) setSnap(s)
       } catch {}
       if (alive) setLoginPhase('idle')
@@ -1123,7 +1123,7 @@ export function ChatColumn({ account, visible, onSeen }: Props): React.JSX.Eleme
     setActionError(null)
     setReconnecting(true)
     try {
-      setSnap(await window.panel.chat.sync(account.id))
+      setSnap(await window.panel.chat.retry(account.id))
     } catch (e) {
       setActionError(String(e))
     } finally {
@@ -1254,7 +1254,7 @@ export function ChatColumn({ account, visible, onSeen }: Props): React.JSX.Eleme
                     setLoginPhase('opening')
                     try {
                       await window.panel.openLogin(account.id)
-                      const s = await window.panel.chat.sync(account.id)
+                      const s = await window.panel.chat.retry(account.id)
                       setSnap(s)
                     } catch (e) {
                       setActionError(String(e))

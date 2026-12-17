@@ -65,6 +65,8 @@ export class MockGatewayHub {
     this.sessionActionRequests = []
     this.subscribeRequests = []
     this.sideSeq = 0
+    this.connectFailures = 0
+    this.connectError = 'GATEWAY_WS_ERROR'
     this.streamRequests = []
     this.historyRequests = []
     this.connects = 0
@@ -104,6 +106,10 @@ export class MockGatewayHub {
   }
   setCancelHandler(accountId, fn) {
     this.cancelHandler.set(accountId, fn)
+  }
+  failConnects(count = 1, error = 'GATEWAY_WS_ERROR') {
+    this.connectFailures = count
+    this.connectError = error
   }
   setHttpHandler(accountId, fn) {
     this.httpHandlers.set(accountId, fn)
@@ -245,6 +251,10 @@ export class MockGatewayClient {
   }
 
   async connect() {
+    if (this.hub.connectFailures > 0) {
+      this.hub.connectFailures--
+      throw new Error(this.hub.connectError || 'GATEWAY_WS_ERROR')
+    }
     this.hub.connects++
     this.connected = true
     this.closed = false
