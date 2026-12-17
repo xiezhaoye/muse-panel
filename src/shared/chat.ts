@@ -21,14 +21,13 @@ export interface LightChatRules {
 
 export const DEFAULT_LIGHT_CHAT: LightChatRules = { enabled: true, channel: 'lightweight' }
 
-/** 账号实际生效的展示方式：休眠优先于模式；轻量聊天总开关关闭时一律回网页。 */
+/** 账号实际生效的展示方式：固定为轻量聊天（休眠仍不连接）；旧的网页聊天模式已移除。 */
 export function effectiveViewMode(
   a: { viewMode?: string; sleeping?: boolean } | null | undefined,
-  lightChat?: Partial<LightChatRules> | null
+  _lightChat?: Partial<LightChatRules> | null
 ): ViewMode {
   if (!a || a.sleeping) return 'web'
-  if (a.viewMode !== 'chat') return 'web'
-  return lightChat?.enabled === false ? 'web' : 'chat'
+  return 'chat'
 }
 
 export type Target = { accountId: string; conversationId: string }

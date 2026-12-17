@@ -41,7 +41,6 @@ input, textarea { font: inherit; color: inherit; }
   -webkit-app-region: drag;
 }
 .sidebar > * { -webkit-app-region: no-drag; }
-.brand { font-weight: 800; font-size: 19px; letter-spacing: .2px; color: var(--text); padding: 2px 8px 14px; -webkit-app-region: drag; }
 .group-search { position: relative; margin: 0 2px 8px; flex: none; }
 .group-search-input {
   width: 100%; height: 30px; border: 1px solid var(--line); border-radius: 9px;
@@ -97,19 +96,17 @@ input, textarea { font: inherit; color: inherit; }
 .sidebar-resizer:hover, body.resizing .sidebar-resizer { background: rgba(47,111,222,.35); }
 body.resizing, body.resizing * { cursor: col-resize !important; user-select: none; }
 
-/* 收拢后的细条：无边框，悬停时变宽、染色、箭头滑出；点整条任意位置展开 */
+/* 收拢后的细条：无动效，悬停只变底色并出现箭头；点整条任意位置展开 */
 .sidebar-strip {
   flex: none; width: 25px; height: 100%; cursor: pointer; position: relative;
   background: var(--sidebar);
-  transition: width .18s ease, background-color .18s ease;
 }
-.sidebar-strip:hover { width: 32px; background: rgba(47,111,222,.14); }
+.sidebar-strip:hover { background: rgba(47,111,222,.14); }
 .strip-arrow {
-  position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%) translateX(-4px);
-  color: var(--accent); font-size: 22px; font-weight: 700; opacity: 0;
-  transition: opacity .18s ease, transform .18s ease; pointer-events: none;
+  position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+  color: var(--accent); font-size: 22px; font-weight: 700; opacity: 0; pointer-events: none;
 }
-.sidebar-strip:hover .strip-arrow { opacity: 1; transform: translate(-50%, -50%); }
+.sidebar-strip:hover .strip-arrow { opacity: 1; }
 
 .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--muted); flex: none; }
 .dot.busy { background: var(--busy); }

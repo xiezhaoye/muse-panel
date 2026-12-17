@@ -1,5 +1,3 @@
-import type { AppConfig, ProcMetric, Rules } from '../../../shared/types'
-import type { LightChatRules } from '../../../shared/chat'
 import { useEffect, useState } from 'react'
 
 /** 主进程推来的更新进度（见 src/main/updater.ts） */
@@ -13,16 +11,6 @@ interface Props {
   open: boolean
   onClose: () => void
   updateState: UpdateState
-  perf: Rules['perf']
-  onPerf: (patch: Partial<Rules['perf']>) => void
-  metrics: ProcMetric[]
-  accounts: AppConfig['accounts']
-  running: number
-  pressure: boolean
-  warmPoolSize: number
-  onWarmPoolSize: (n: number) => void
-  lightChat: LightChatRules
-  onLightChat: (patch: Partial<LightChatRules>) => void
   /** 定时刷新间隔（分钟）；0 = 关闭 */
   autoRefreshMin: number
   onAutoRefreshMin: (n: number) => void
@@ -32,15 +20,6 @@ interface Props {
 
 type Section = 'general' | 'update' | 'about'
 
-const WARM_CHOICES: Array<[number, string]> = [
-  [-1, '不保留'],
-  [1, '1'],
-  [2, '2'],
-  [3, '3'],
-  [4, '4'],
-  [6, '6'],
-  [0, '不限']
-]
 const REFRESH_CHOICES: Array<[number, string]> = [
   [0, '关闭'],
   [30, '30分'],
@@ -124,11 +103,6 @@ export function SettingsDialog({
   open,
   onClose,
   updateState,
-  perf, onPerf, metrics, accounts, running, pressure,
-  warmPoolSize,
-  onWarmPoolSize,
-  lightChat,
-  onLightChat,
   autoRefreshMin,
   onAutoRefreshMin,
   accountCount
@@ -210,54 +184,11 @@ export function SettingsDialog({
 
           <div className="set-body">
             {section === 'general' && (
-              <>
-                <div className="set-group">
-                  <Row stacked label="内存模式" desc={[
-                    '只加载可见列，离开视野后立即检查并回收空闲页面。最小化 30 秒后释放空闲页。',
-                    '切组保留 10 秒，滚出视野保留 15 秒，随后按后台数量保留。最小化 1 分钟后释放空闲页。',
-                    '预加载当前组全部页面，后台最多保留 5 分钟。最小化时保留页面。',
-                    '只自动打开一列，点击其他列可切换。固定页面可同时使用。最小化 30 秒后释放空闲页。'
-                  ][perf.memoryMode]}>
-                    <Segmented value={perf.memoryMode} choices={[[0,'极致省内存'],[1,'智能均衡'],[2,'极速切换'],[3,'轻量面板']]}
-                      onChange={n => onPerf({ memoryMode: n, warmPoolSize: [-1, 1, 3, -1][n] })} />
-                  </Row>
-                  <Row stacked label="后台保留页面" desc="按最近使用顺序保留。固定、生成中、有草稿或未确认空闲的页面受保护。">
-                    <Segmented value={warmPoolSize} choices={WARM_CHOICES} onChange={onWarmPoolSize} />
-                  </Row>
-                  <Row stacked label="内存预算" desc="进程工作集可能重复计算共享内存。超出预算会优先释放预览和后台空闲页面。">
-                    <Segmented value={perf.budgetMB} choices={[[0,'关闭'],[1024,'1 GB'],[1536,'1.5 GB'],[2048,'2 GB'],[4096,'4 GB']]}
-                      onChange={budgetMB => onPerf({ budgetMB })} />
-                  </Row>
-                  <Row stacked label="定时刷新额度" desc="只刷新已加载的空闲页面。手动刷新可临时打开休眠账号。">
-                    <Segmented value={autoRefreshMin} choices={REFRESH_CHOICES} onChange={onAutoRefreshMin} />
-                  </Row>
-                  <Row stacked label="轻量聊天（试验，P0）" desc="给列头菜单里的「轻量聊天」总开关。关闭后所有账号回到完整网页，原配置不变。">
-                    <Segmented value={lightChat.enabled ? 1 : 0} choices={[[0, '关闭'], [1, '开启']]} onChange={(n) => onLightChat({ enabled: n === 1 })} />
-                  </Row>
-                  <Row
-                    stacked
-                    label="轻量通道"
-                    desc="只使用轻量通道完成聊天；不再为聊天加载完整账号网页（含隐藏的后台网页）。真实轻量在主进程直连账号网关（不打开网页）；模拟演练不联网、不发真实消息。"
-                  >
-                    <Segmented
-                      value={lightChat.channel}
-                      choices={[
-                        ['none', '关闭'],
-                        ['lightweight', '真实轻量'],
-                        ['simulated', '模拟演练']
-                      ]}
-                      onChange={(v) => onLightChat({ channel: v as LightChatRules['channel'] })}
-                    />
-                  </Row>
-                </div>
-                <div className="set-group">
-                  <Row label={`运行 ${running} / ${accountCount} 个页面 · 工作集合计 ${metrics.reduce((sum,m) => sum + m.memMB, 0)} MB`}
-                    desc={pressure ? '已超出预算，保留可见和受保护的页面。' : '每 15 秒更新，统计口径与活动监视器不同。'} />
-                  {metrics.map(m => <Row key={m.pid} label={m.account ? accounts[m.account]?.name ?? '账号页' : m.kind}>
-                    <span className="set-value">{m.memMB} MB</span>
-                  </Row>)}
-                </div>
-              </>
+              <div className="set-group">
+                <Row stacked label="定时刷新额度" desc="聊天账号无网页时由主进程离屏串行读取；手动刷新可立即读取。">
+                  <Segmented value={autoRefreshMin} choices={REFRESH_CHOICES} onChange={onAutoRefreshMin} />
+                </Row>
+              </div>
             )}
 
             {section === 'update' && (

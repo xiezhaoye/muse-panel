@@ -61,37 +61,38 @@ test('旧配置升级：原有字段、账号顺序、分组、固定、休眠�
   assert.equal(c.rules.perf.memoryMode, 2)
   assert.equal(c.rules.perf.warmPoolSize, 3)
   assert.equal(c.rules.perf.pauseLoopingVideos, false)
-  // 新增字段：缺省 web，功能开关取默认值
-  assert.equal(a1.viewMode, undefined)
-  assert.equal(c.accounts.a3.viewMode, undefined, '非法 viewMode 被移除')
+  // 固定轻量聊天：旧配置全部迁移为 chat，轻量通道默认真实轻量
+  assert.equal(a1.viewMode, 'chat')
+  assert.equal(c.accounts.a2.viewMode, 'chat')
+  assert.equal(c.accounts.a3.viewMode, 'chat', '非法 viewMode 统一迁移为 chat')
   assert.deepEqual(c.rules.lightChat, DEFAULT_LIGHT_CHAT)
   assert.equal(c.rules.lightChat.channel, 'lightweight')
+  assert.equal(c.rules.lightChat.enabled, true)
 })
 
-test('轻量聊天开关关闭后所有账号回到网页，固定页不偷偷加载轻量列', () => {
-  const c = normalizeConfig(structuredClone(legacy))
+test('固定轻量聊天模式：默认 chat；旧配置关闭轻量也迁移为启用，休眠仍不连接', () => {
   assert.equal(effectiveViewMode({ viewMode: 'chat' }, { enabled: true }), 'chat')
-  assert.equal(effectiveViewMode({ viewMode: 'chat' }, { enabled: false }), 'web')
-  assert.equal(effectiveViewMode({ viewMode: 'chat', sleeping: true }, { enabled: true }), 'web')
-  assert.equal(effectiveViewMode({}, { enabled: true }), 'web')
+  assert.equal(effectiveViewMode({ viewMode: 'chat' }, { enabled: false }), 'chat', '网页聊天模式已移除')
+  assert.equal(effectiveViewMode({}, { enabled: true }), 'chat', '缺省 viewMode 也是轻量聊天')
+  assert.equal(effectiveViewMode({ viewMode: 'chat', sleeping: true }, { enabled: true }), 'web', '休眠账号不连接')
 
   const off = normalizeConfig({ ...structuredClone(legacy), rules: { ...legacy.rules, lightChat: { enabled: false } } })
-  assert.equal(off.rules.lightChat.enabled, false)
+  assert.equal(off.rules.lightChat.enabled, true, '旧配置关闭也迁移为始终启用轻量')
   assert.equal(off.rules.lightChat.channel, DEFAULT_LIGHT_CHAT.channel)
-  assert.equal(off.accounts.a1.viewMode, undefined)
+  assert.equal(off.accounts.a1.viewMode, 'chat')
   assert.equal(off.accounts.a2.pinned, true)
   // 原账号与配置没有被清掉
   assert.deepEqual(Object.keys(off.accounts), ['a1', 'a2', 'a3'])
 })
 
-test('显式选择轻量聊天保留在配置里，重新归一化不丢', () => {
+test('重新归一化后所有账号仍为 chat，固定标记保留', () => {
   const raw = structuredClone(legacy)
-  raw.accounts.a2.viewMode = 'chat'
+  raw.accounts.a2.viewMode = 'web'
   const c = normalizeConfig(raw)
   assert.equal(c.accounts.a2.viewMode, 'chat')
   const again = normalizeConfig(structuredClone(c))
   assert.equal(again.accounts.a2.viewMode, 'chat')
-  assert.equal(again.accounts.a2.pinned, true, '固定标记保留，但只对网页生效')
+  assert.equal(again.accounts.a2.pinned, true)
 })
 
 test('试验通道取值校验与旧 simulate 字段迁移', () => {

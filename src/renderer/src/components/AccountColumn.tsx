@@ -11,7 +11,7 @@ import {
   type Rules
 } from '../../../shared/types'
 import { registry, WebviewEl } from '../webviewRegistry'
-import { effectiveViewMode, type Connection, type LightChatRules } from '../../../shared/chat'
+import { effectiveViewMode, type Connection } from '../../../shared/chat'
 import { ChatColumn } from './ChatColumn'
 import { IconClock, IconGear, IconGrip, IconMoon, IconPencil, IconRefresh, IconTrash, IconWork } from './icons'
 
@@ -34,7 +34,6 @@ interface Props {
   usageState: 'queued' | 'running' | undefined
   usageFlash: UsageFlash | null
   onRefreshUsage: () => void
-  lightChat: LightChatRules
   /** 聊天列可见时上报已看到的最新消息（用于分组未读） */
   onChatSeen?: (accountId: string, messageId: string) => void
   /** 轻量聊天连接状态（用于名称右侧在线/离线圆点） */
@@ -117,7 +116,7 @@ export function AccountColumn(p: Props): React.JSX.Element {
   const holder = useRef<HTMLDivElement>(null)
   const sectionRef = useRef<HTMLElement>(null)
   // 轻量聊天模式：不创建账号网页，只显示聊天列（休眠优先于模式）
-  const chatMode = effectiveViewMode(a, p.lightChat) === 'chat' && !a.sleeping
+  const chatMode = effectiveViewMode(a) === 'chat' && !a.sleeping
   const [menuOpen, setMenuOpen] = useState(false)
   // 页面还没 dom-ready 时先显示上次的截图
   const [loaded, setLoaded] = useState(false)
@@ -239,30 +238,6 @@ export function AccountColumn(p: Props): React.JSX.Element {
 
   const extra = a.usage.extraText ? a.usage.extraText.replace(/个(词元|口令)$/, ' $1') : null
 
-  // 切到轻量聊天：若完整网页里有未提交内容，先确认再切（不能安全关闭就保留原因）
-  const openChat = async (): Promise<void> => {
-    setMenuOpen(false)
-    if (chatMode || a.sleeping) return
-    if (p.mounted) {
-      // 切走前向页面要一次实时状态（草稿/上传/生成中），拿不到就按已知状态判断
-      const fresh = registry.isReady(a.id) ? await registry.probe(a.id) : null
-      const st = fresh ?? registry.get(a.id)?.status ?? null
-      if (st && (st.busy || st.draft || st.uploading)) {
-        const ok = await window.panel.confirm(
-          '完整网页里还有未发送草稿、上传或正在生成的回复。\n切到轻量聊天会关闭该网页，未提交的内容会丢失。仍要切换？'
-        )
-        if (!ok) return
-      }
-    }
-    p.onChange((x) => (x.viewMode = 'chat'))
-  }
-
-  const openWeb = (): void => {
-    setMenuOpen(false)
-    if (!chatMode) return
-    p.onChange((x) => (x.viewMode = 'web'))
-  }
-
   const confirmSleep = async (): Promise<void> => {
     setMenuOpen(false)
     if (a.sleeping) return
@@ -358,19 +333,6 @@ export function AccountColumn(p: Props): React.JSX.Element {
               <span className="mi-main">刷新</span>
               <span className="mi-note">重新加载这一列</span>
             </button>
-            {!a.sleeping && (
-              chatMode ? (
-                <button className="menu-item" onClick={openWeb}>
-                  <span className="mi-main">打开完整网页</span>
-                  <span className="mi-note">回到真实账号页面</span>
-                </button>
-              ) : (
-                <button className="menu-item" onClick={() => void openChat()}>
-                  <span className="mi-main">轻量聊天{p.lightChat.channel === 'simulated' ? '（模拟演练）' : ''}</span>
-                  <span className="mi-note">不加载完整网页</span>
-                </button>
-              )
-            )}
             <label className="menu-field" title="设置重置日期后将按日期时间倒推显示剩余时间；留空则沿用抓取到的日期">
               <span className="mi-icon"><IconClock size={17} /></span>
               <span className="mi-main">重置日期</span>
@@ -448,8 +410,6 @@ export function AccountColumn(p: Props): React.JSX.Element {
         <ChatColumn
           account={a}
           visible={p.visible && p.onscreen}
-          lightChat={p.lightChat}
-          onOpenWeb={openWeb}
           onSeen={p.onChatSeen ? (mid) => p.onChatSeen!(a.id, mid) : undefined}
         />
       ) : (

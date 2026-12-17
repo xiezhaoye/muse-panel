@@ -10,8 +10,6 @@ interface Props {
   activeId: string | null
   busyCount: Record<string, number>
   chatAlerts?: Record<string, { approval: number; unread: number; busy: number }>
-  lightChatEnabled?: boolean
-  onSwitchGroupView?: (id: string, mode: 'chat' | 'web') => void
   onSelect: (id: string) => void
   onRename: (id: string, name: string) => void
   onAdd: () => void
@@ -184,30 +182,6 @@ export function TabBar(p: Props): React.JSX.Element {
             </span>
             <span className="mi-main">组休眠</span>
           </button>
-          {p.lightChatEnabled && p.onSwitchGroupView && (
-            <button
-              className="menu-item"
-              onClick={() => {
-                const id = ctx.id
-                setCtx(null)
-                p.onSwitchGroupView!(id, 'chat')
-              }}
-            >
-              <span className="mi-main">本组切到轻量聊天</span>
-            </button>
-          )}
-          {p.onSwitchGroupView && (
-            <button
-              className="menu-item"
-              onClick={() => {
-                const id = ctx.id
-                setCtx(null)
-                p.onSwitchGroupView!(id, 'web')
-              }}
-            >
-              <span className="mi-main">本组打开完整网页</span>
-            </button>
-          )}
           <button
             className="menu-item danger"
             onClick={() => {

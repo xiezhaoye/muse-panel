@@ -3,7 +3,8 @@ import { DEFAULT_RULES, defaultConfig, emptyUsage, TAB_COLORS, type AppConfig } 
 import { DEFAULT_LIGHT_CHAT, type LightChatRules } from './chat.ts'
 
 function normalizeLightChat(raw: (Partial<LightChatRules> & { simulate?: boolean }) | undefined): LightChatRules {
-  const enabled = typeof raw?.enabled === 'boolean' ? raw.enabled : DEFAULT_LIGHT_CHAT.enabled
+  // 设置里已移除轻量开关/通道选择：始终启用轻量聊天（默认通道仍为真实轻量）
+  const enabled = true
   let channel: LightChatRules['channel']
   if (raw?.channel === 'none' || raw?.channel === 'simulated' || raw?.channel === 'lightweight') channel = raw.channel
   // 兼容早期开发版的 simulate 布尔值；已移除的 webpage（后台完整网页）回到关闭
@@ -44,8 +45,8 @@ export function normalizeConfig(raw: Partial<AppConfig>): AppConfig {
     a.usage = { ...emptyUsage(), ...(a.usage ?? {}) }
     a.remark ??= ''
     a.manualUsage ??= ''
-    // 轻量聊天视图：只接受明确的 'chat'，其它值视作默认的完整网页
-    if (a.viewMode !== 'chat') delete a.viewMode
+    // 固定为轻量聊天视图：旧配置的网页模式统一迁移为 chat
+    a.viewMode = 'chat'
   }
   // 给还没有颜色的组分配颜色（优先用未被占用的）
   for (const t of cfg.tabs) {

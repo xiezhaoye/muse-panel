@@ -1,15 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
 import type { Account } from '../../../shared/types'
-import type { AttachmentInfo, ChatSnapshot, LightChatRules } from '../../../shared/chat'
+import type { AttachmentInfo, ChatSnapshot } from '../../../shared/chat'
 import { getDraft, setDraft } from '../chatDraft'
 
 interface Props {
   account: Account
   /** 所在列在可见分组内、在视口内且窗口未最小化 */
   visible: boolean
-  lightChat: LightChatRules
-  /** 打开该账号的完整网页（审批、附件/卡片、上传等） */
-  onOpenWeb?: () => void
   /** 可见时上报已看到的最新消息（用于分组未读提醒） */
   onSeen?: (messageId: string) => void
 }
@@ -130,23 +127,16 @@ const IconCheck = (): React.JSX.Element => (
 
 function AttachmentCards({
   items,
-  hasAttachment,
-  onOpenWeb
+  hasAttachment
 }: {
   items?: AttachmentInfo[]
   hasAttachment?: boolean
-  onOpenWeb?: () => void
 }): React.JSX.Element | null {
   if (items?.length) {
     return (
       <div className="chat-attachments">
         {items.map((a, i) => (
-          <button
-            key={`${a.kind}-${a.title}-${i}`}
-            className={`chat-attach-card ${a.kind}`}
-            title="附件/卡片无法在轻量列完整渲染，点击在完整网页查看"
-            onClick={onOpenWeb}
-          >
+          <div key={`${a.kind}-${a.title}-${i}`} className={`chat-attach-card ${a.kind}`}>
             <span className="chat-attach-icon">
               {a.kind === 'image' ? <IconImage /> : a.kind === 'file' ? <IconFile /> : <IconCard />}
             </span>
@@ -157,23 +147,18 @@ function AttachmentCards({
                 {a.mime ? ` · ${a.mime}` : ''}
                 {a.sizeBytes ? ` · ${formatSize(a.sizeBytes)}` : ''}
                 {a.host ? ` · ${a.host}` : ''}
-                {' · 在完整网页查看'}
               </span>
             </span>
-          </button>
+          </div>
         ))}
       </div>
     )
   }
   if (!hasAttachment) return null
-  return (
-    <button className="chat-attach" title="附件/卡片无法在轻量列完整展示" onClick={onOpenWeb}>
-      含附件或卡片 · 在完整网页查看
-    </button>
-  )
+  return <div className="chat-attach">含附件或卡片（轻量列仅提示）</div>
 }
 
-export function ChatColumn({ account, visible, lightChat, onOpenWeb, onSeen }: Props): React.JSX.Element {
+export function ChatColumn({ account, visible, onSeen }: Props): React.JSX.Element {
   const [snap, setSnap] = useState<ChatSnapshot | null>(null)
   const [draft, setDraftState] = useState(() => getDraft(account.id))
   const [sending, setSending] = useState(false)
@@ -203,7 +188,7 @@ export function ChatColumn({ account, visible, lightChat, onOpenWeb, onSeen }: P
   useEffect(() => {
     let alive = true
     void window.panel.chat
-      .subscribe(account.id, visible && lightChat.enabled)
+      .subscribe(account.id, visible)
       .then((s) => {
         if (alive) setSnap(s)
       })
@@ -218,7 +203,7 @@ export function ChatColumn({ account, visible, lightChat, onOpenWeb, onSeen }: P
     return () => {
       alive = false
     }
-  }, [account.id, visible, lightChat.enabled, lightChat.channel])
+  }, [account.id, visible])
 
   // 卸载（切回网页 / 删除列）时停止订阅
   useEffect(
@@ -463,11 +448,6 @@ export function ChatColumn({ account, visible, lightChat, onOpenWeb, onSeen }: P
         <div className="chat-placeholder">
           <p>{snap.reason ?? '轻量聊天不可用'}</p>
           <div className="chat-placeholder-actions">
-            {onOpenWeb && (
-              <button className="set-btn primary" onClick={onOpenWeb}>
-                打开完整网页
-              </button>
-            )}
             <button className="set-btn" onClick={() => void syncNow()}>
               重试
             </button>
@@ -477,12 +457,7 @@ export function ChatColumn({ account, visible, lightChat, onOpenWeb, onSeen }: P
         <>
           {hasApproval && (
             <div className="chat-approval-bar">
-              <span>等待审批 · 需要到完整网页里处理</span>
-              {onOpenWeb && (
-                <button className="chat-approval-btn" onClick={onOpenWeb}>
-                  打开完整网页
-                </button>
-              )}
+              <span>等待审批 · 请在 muse.ai 官方网页处理</span>
             </div>
           )}
           <div className="chat-list" ref={listRef} onScroll={onScroll}>
@@ -495,7 +470,7 @@ export function ChatColumn({ account, visible, lightChat, onOpenWeb, onSeen }: P
               <div key={m.messageId} className={`chat-row ${m.role} older`}>
                 <div className={`chat-msg ${m.role}`}>
                   <MessageBody text={m.text} />
-                  <AttachmentCards items={m.attachments} hasAttachment={m.hasAttachment} onOpenWeb={onOpenWeb} />
+                  <AttachmentCards items={m.attachments} hasAttachment={m.hasAttachment} />
                 </div>
               </div>
             ))}
@@ -524,7 +499,7 @@ export function ChatColumn({ account, visible, lightChat, onOpenWeb, onSeen }: P
                           )}
                         </>
                       )}
-                      <AttachmentCards items={m.attachments} hasAttachment={m.hasAttachment} onOpenWeb={onOpenWeb} />
+                      <AttachmentCards items={m.attachments} hasAttachment={m.hasAttachment} />
                       {m.role === 'user' && sentFlash === m.messageId && (
                         <div className="chat-sent-state">
                           <IconCheck /> 已发送
@@ -540,7 +515,7 @@ export function ChatColumn({ account, visible, lightChat, onOpenWeb, onSeen }: P
                 <div className="chat-row user">
                   <div className="chat-msg user local">
                     <MessageBody text={s.text} />
-                    <AttachmentCards items={s.attachments} hasAttachment={!!s.attachments?.length} onOpenWeb={onOpenWeb} />
+                    <AttachmentCards items={s.attachments} hasAttachment={!!s.attachments?.length} />
                     <div className={`chat-send-state ${s.phase}`}>
                       {(s.phase === 'observed' || s.phase === 'submitted') && '发送中…'}
                       {s.phase === 'failed-before-submit' && '未发送（点击前失败）'}
@@ -600,14 +575,9 @@ export function ChatColumn({ account, visible, lightChat, onOpenWeb, onSeen }: P
               {snap.active
                 .filter((w) => w.kind === 'approval')
                 .map((w) => (
-                  <button
-                    key={`${w.turnId}:${w.workId}`}
-                    className="chat-work approval action"
-                    onClick={onOpenWeb}
-                    title="在完整网页里处理审批"
-                  >
-                    等待审批{onOpenWeb ? ' · 去处理' : ''}
-                  </button>
+                  <span key={`${w.turnId}:${w.workId}`} className="chat-work approval">
+                    等待审批
+                  </span>
                 ))}
             </div>
           )}
