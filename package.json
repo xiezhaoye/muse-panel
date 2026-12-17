@@ -1,7 +1,7 @@
 {
   "name": "muse-panel",
   "productName": "Muse Panel",
-  "version": "0.3.7",
+  "version": "0.4.0",
   "license": "MIT",
   "description": "Manage multiple Muse (muse.ai) accounts side by side in one window",
   "main": "./out/main/index.js",

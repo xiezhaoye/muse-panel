@@ -574,6 +574,7 @@ export function ChatColumn({ account, visible, onSeen }: Props): React.JSX.Eleme
   const [confirmingIdentity, setConfirmingIdentity] = useState(false)
   const [sessionMenuOpen, setSessionMenuOpen] = useState(false)
   const [sessionBusy, setSessionBusy] = useState(false)
+  const [connectSlow, setConnectSlow] = useState(false)
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; text: string } | null>(null)
   const [previewImage, setPreviewImage] = useState<PreviewImage | null>(null)
   const [toast, setToast] = useState<string | null>(null)
@@ -730,6 +731,17 @@ export function ChatColumn({ account, visible, onSeen }: Props): React.JSX.Eleme
       window.removeEventListener('blur', close)
     }
   }, [sessionMenuOpen])
+
+  // 首次连接/冷唤醒提示：连接超过 3 秒仍未就绪时给出「云端会话唤醒可能需要十几秒」提示
+  useEffect(() => {
+    if (snap?.available) {
+      setConnectSlow(false)
+      return
+    }
+    if (!visible) return
+    const timer = setTimeout(() => setConnectSlow(true), 3000)
+    return () => clearTimeout(timer)
+  }, [visible, snap?.available, account.id])
 
   // 可见时记录已读锚点（只上报最新一条消息 ID），并通知服务端已读（chat.mark_seen）
   useEffect(() => {
@@ -1137,7 +1149,7 @@ export function ChatColumn({ account, visible, onSeen }: Props): React.JSX.Eleme
         <div className="chat-placeholder chat-detect">
           <div className="chat-typing">
             <TypingDots />
-            <span>正在检测登录状态…</span>
+            <span>{connectSlow ? '正在连接轻量通道（云端会话唤醒可能需要 10–15 秒）…' : '正在检测登录状态…'}</span>
           </div>
         </div>
       ) : !snap.available && !visible ? (

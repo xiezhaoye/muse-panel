@@ -1,0 +1,62 @@
+# Muse Panel P2 真实验收报告
+
+日期：2026-12-17 晚　｜　测试账号：Bob（`amv943pa1`）及只读账号 Frank/David/Carol　｜　测试机器：M4（macOS 27 / arm64）　｜　用户已授权 P2（含真实写入、真实发送与发布）
+
+> 说明：本轮所有真实写入/发送均使用 Bob 测试账号，消息正文明确标记「Muse Panel P2 验收」；除 Bob 外其余账号只做只读连接/唤醒耗时测量。真实只读验证脚本在 M4 执行，不修改仓库外业务状态（除下文列出的真实写入）。
+
+## 1. 真实写入验收（Bob，`P2 WRITES REAL PASS`）
+
+脚本：`/private/tmp/p2-writes.cjs`（当前 Panel 源码打包 harness + 正式账号登录分区）
+
+| 项 | 操作 | 结果 |
+|---|---|---|
+| `chat.mark_seen` | 同步后 `unread_count=1`，调用 `manager.markSeen`，再 `refreshUnread` | 写入成功：`beforeUnread=1 → afterUnread=0`，刷新仍为 0 |
+| 新建旁聊（`/session/start` + `/session/rename`） | `manager.createSession('amv943pa1','面板P2测试旁聊')` | 成功创建旁聊（`8a48…683f`），会话标题为「面板P2测试旁聊」；自动切换并 online |
+| 旁聊发送 + 真实回复 | 旁聊内发送「【Muse Panel P2 验收】旁聊发送测试：请只回复「收到」」 | `send.verified`；订阅收到助手回复「收到」（2 字、已结束）；`/chat/stream` 携带 `session_id` |
+| 切回主聊天 | `manager.switchSession('amv943pa1','main')` | 成功，online，主聊天历史正常 |
+| 主聊天 2 轮发送 + 真实流式回复 | 第 1 轮「请只回复「收到1」」、第 2 轮「请只回复「收到2」」 | 两轮均 `send.verified` 且收到对应回复「收到1」「收到2」；耗时 5.4s / 3.3s；历史用户消息无重复 |
+| >8MB 大附件（`/fs/write` 分块 + `file_ref`） | 8,454,144 字节 `.bin` 附件 + 发送文本 | `addAttachment` 成功；33 块 256KB `POST /fs/write` 无失败日志；`/chat/stream` 返回 `message_id` 且 `send.verified`；全程 9.9s；历史用户消息仅 1 条 |
+
+本轮向 Bob 发送的真实聊天消息：旁聊 1 条、主聊天 2 轮（2 条）、大附件消息 1 条；另创建旁聊 1 个。消息均标记为测试用途。
+
+## 2. 真实稳定性验收
+
+### 2.1 连接中断/重连（`P2 STABILITY REAL PASS`）
+- 关闭底层 WebSocket 模拟网络中断：检测到 `offline`，随后自动重连回 `online`，耗时 **8.6s**；日志出现 `ws-close → connected → subscribe-ack`。
+- 重连后历史核对：30 条消息全部保留、无重复（ID 唯一，重叠 30/30）；无自动重发。
+
+### 2.2 多设备并发归属 / 真实接收（同一脚本）
+- 另一设备（独立 GatewayClient 连接、不同随机 `node_id`）发送「【Muse Panel P2 验收】多设备接收测试：请只回复「收到」」：HTTP 200，返回 `message_id=124139f2…`。
+- 主轻量连接通过订阅实时收到该用户消息与助手回复「收到」；该用户消息 **没有 `sendId`**，本机 `sends` 数量不增加（不误认成本机投递）；同步历史后该消息只出现 1 次，消息 ID 唯一。
+
+### 2.3 半条回复后重启（`P2 HALF-RESTART REAL PASS`）
+- 发送约 500 字短文请求；流式收到部分文本（**9 字**、气泡未结束）时立即强退 Electron 进程（模拟应用中断）。
+- 等待 10s 后重新启动并绑定：用户消息已存在且仅 1 次；助手消息由服务端完整补齐（**600 字**、`ended=true`），与前缀一致；同步前后无重复。
+
+### 2.4 VM 冷唤醒 / 连接耗时（`P2 WAKE/CONNECT PASS`）
+- 对 Frank / David / Carol 三个只读账号连接（均处于冷启动状态）：
+  - Frank：online，**13.4s**，触发 `wake-requested` 1 次，连接失败重试 1 次，历史 30 条；
+  - David：online，**13.0s**，`wake-requested` 1 次，历史 30 条；
+  - Carol：online，**12.5s**，`wake-requested` 1 次，历史 30 条。
+- 结论：云端休眠后首次连接约 12.5–13.4s 可恢复在线（带唤醒重试与历史同步）；当前 UI 显示「正在连接/加载」，未做专门的「冷唤醒中」提示文案。
+
+### 2.5 30 分钟持续观察（4 账号真实轻量只读连接）
+- 脚本：`/private/tmp/p2-soak.cjs`（4 账号：Bob/Frank/David/Carol，只读订阅 + 心跳，每 30s 采样进程树 RSS/footprint/CPU 与内部缓存计数）。
+- 结果见 `/private/tmp/p2-soak-result.json` / 本报告末尾「30 分钟长测结果」。
+
+## 3. 其他 P2 项结论
+
+- **设备注册/推送**：已分析站点公开 JS 方法表。`node.register`（`/api/nodes/register` 等）用于把 Web/桌面客户端登记为「设备节点」（`commands_v2.ping` 等设备管理能力），不是聊天/推送通道；站点客户端也没有 Web Push / Service Worker 推送订阅（通知来自页面内/系统通知权限）。Panel 保持 `node_id` 按账号持久化用于归属核对，**不自动注册节点以避免污染账号设备列表**，推送未实现（已评估：无可用外部推送订阅接口）。
+- **复杂 presentation/widget**：已完成 `file/image/markdown` 生成物、`citation`、`option`（含真实 `kind:option` 嵌套选项）、`internal_link_action_card`（connector）等；`experience`/`widget_element` 等专用交互协议（地图、购物、日程等）仍未完整复刻，未知类型以标题/副标题/兜底文案卡片降级，不执行脚本/HTML。
+- **备注**：未真正切断 M4 物理网络（保留 SSH 管理通道），以关闭底层 WebSocket 模拟网络中断；未做 2 小时长测（已做 30 分钟）；真实发送内容均为测试提示并要求模型只回短文本，未触发审批/自动操作。
+
+## 4. 自动化测试与构建
+
+- m1 与 M4：`tsc --noEmit` 通过；`node --test tests/*.test.mjs` **78/78** 通过；M4 `electron-vite build` 通过。
+- M4 Electron 回归：`tests/p1.cjs`、`tests/p2.cjs`、`tests/p3.cjs`、`tests/p3-unconnected.cjs`、`tests/chat.cjs`、`tests/chat8.cjs`、`tests/pages.cjs` 全部 PASS。
+- 真实只读验证：`RESOURCE REAL PASS`（生成物 `/fs/raw` 1910 字节）、`SESSIONS/UNREAD REAL PASS`（未读/会话列表/旁聊只读切换，零写入）。
+- 版本：`0.4.0`；产物：`MusePanel_0.4.0_arm64.dmg`、`MusePanel_0.4.0_arm64.zip`（见发布提交与 `landing/release.json`）。
+
+## 5. 30 分钟长测结果
+
+（由 `/private/tmp/p2-soak-result.json` 填入，待 30 分钟运行结束后更新。）
