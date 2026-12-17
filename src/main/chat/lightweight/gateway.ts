@@ -99,7 +99,6 @@ export class GatewayClient {
     const delays = this.opts.connectDelaysMs ?? [0, 1500, 3000, 5000, 8000]
     const allowWake = this.opts.allowWake !== false
     let lastErr: unknown = null
-    let wokeVmId: string | null = null
     for (let attempt = 0; attempt < delays.length; attempt++) {
       if (attempt > 0) await new Promise((r) => setTimeout(r, delays[attempt]))
       try {
@@ -134,19 +133,24 @@ export class GatewayClient {
         // 首次失败后请求唤醒云端会话（冷启动可能需几十秒，后续重试等待）
         if (!allowWake) {
           this.log('wake-disabled', { attempt })
-        } else if (wokeVmId === null) {
+        } else {
+          // 每次重试前都重新请求唤醒（部分网络/边缘节点首次唤醒请求可能未生效）
           try {
             const sessRes = await this.opts.fetchJson('/api/session?vm_state=live', { method: 'GET' })
             const sess = (sessRes.json ?? {}) as Record<string, unknown>
             const vmId = typeof sess.vm_id === 'string' ? sess.vm_id : ''
             if (vmId) {
-              wokeVmId = vmId
               this.wakeRequests++
               await this.opts.fetchJson('/api/hatch/vm/wake', {
                 method: 'POST',
-                body: { vm_id: vmId, retry_count: attempt, connect_attempt_id: crypto.randomUUID() }
+                body: {
+                  vm_id: vmId,
+                  retry_count: attempt,
+                  connect_attempt_id: crypto.randomUUID(),
+                  wake_trigger: 'connect'
+                }
               })
-              this.log('wake-requested')
+              this.log('wake-requested', { attempt })
             }
           } catch {}
         }

@@ -106,9 +106,11 @@ Muse Panel 现在**只有轻量聊天模式**：每列由主进程直连 Muse �
 - **首次身份确认界面改为可读名称**：`transport.bind` 连接后读取网关 `GET /identity` 的 `result.name`（账号在 Muse 设置的身份名称）作为 `Binding.displayName`；身份确认条显示「Panel 账号名（如 Admin）+ Muse 身份：<name> + 会话 主聊天」，原始 `viewer_id` 只放在账号名的悬停提示里；新增说明文案「确认只会在本机记住该登录身份；以后登录身份变化会暂停发送并隔离旧会话，避免消息串号。不确认仍可查看内容，但不能在本列发送。」`lightweight-identities.json` 同步可选保存 `displayName`。
 - **旁聊列表不显示修复**：`sessions.list` 拉取在首次静默失败后旧实现不会再重试；现在每次打开会话菜单都强制刷新旁聊列表，失败清除缓存键并可点「重试」，菜单内显示「正在加载旁聊… / 加载旁聊列表失败 / 暂无旁聊」状态；M4 只读核对 Admin（`amvbknyek`）真实返回 21 个会话（1 主聊天 + 20 旁聊），对 20 个旁聊逐一读取 `/chat/history?...&session_id=` 均 200 有历史（2–5 条窗口），确认后端与解析正常，问题在前端列表拉取/刷新时机；现已每次打开菜单重新拉取并保留错误重试。
 - **M1 网络备注**：用户确认 M1 的 mihomo 中 `metaaivm.com` 已配置走 `Proxies`；我们的只读复测仍观察到 M1 直连/经代理对 `hatch.metaaivm.com` WebSocket 升级返回 401（M4 同账号可 101），判断与 mihomo 当前节点/链路出口有关（需换可用节点或让 Muse 相关域名走可握手线路）；App 已能正确提示并重试。
+- **yezhu/ALLEN/BOB 仍网关失败诊断（2026-12-17 晚）**：M1 上三账号 `/api/auth/check` 200、`/api/session?vm_state=live` 200（`status:assigned`, `vm_state:UNKNOWN`）、`/api/hatch/token` 200，但对 `wss://hatch.metaaivm.com/v1/noise` 的原始 WebSocket 升级返回 **401**（Allen/Emma 之后还出现 502），响应头 `proxy-status: http_request_error`（Envoy 代理错误）；同一时刻 M1 上处于活动/已唤醒状态的 Admin 返回 101，M4 上同一批账号（Bob/Allen/yezhu）也返回 101（M4 预览进程保持其连接）。`POST /api/hatch/vm/wake` 在 M1 返回 200 `wake_requested`，但多次/连续 60s 唤醒后升级仍 401；切换 mihomo Proxies 节点（5095-局域网，出口 IP 与 M4 相同）仍 401。判断为这些账号的云端 VM 处于休眠/边缘代理无法连通状态，M1 侧唤醒未真正拉起（非 App 逻辑）；已把 `GatewayClient.connect` 改为**每次重试前都重新请求唤醒**（`retry_count=attempt`、`wake_trigger:'connect'`、`connect_attempt_id` 每次新生成），并在文案中只称「网关」。若仍失败需在 Muse 官方网页/其他设备先唤醒这些账号的 VM 或调整 M1 网络出口后再点「加载」重试。
 - **测试**：m1/M4 单测 **81/81**；M4 Electron 回归（login-window/p1/p2/p3/p3-unconnected/chat/chat8/pages）全 PASS。
 
 ### 0.3.9 M1 反馈修复（2026-12-17 晚）
+- （追加）`GatewayClient.connect` 唤醒改为每次重试前都请求 `/api/hatch/vm/wake`（见下方 yezhu/ALLEN/BOB 诊断）。界面所有“轻量网关/轻量通道/轻量聊天”用户可见文案统一为“网关/聊天”。
 - **生成物读取失败真正根因（修复）**：聊天列挂载时为所有可见 Markdown 卡片并发调用 `chat.resourceText` → 同时发起多条 `GET /fs/raw` → 网关/代理连接被对端以 1006 断开（随后 fallback HTTP 域名不可解析，错误被覆盖成笼统「读取文件失败」，点重试时连接已断/再次并发仍失败）。修复：
   - `LightweightChatTransport.fetchResource` 按账号**串行队列**（`resourceQueues`）执行，逐个取回 `/fs/raw`，不再并发压垮连接；
   - 保留主路径（daemon `/fs/raw`）错误，不被回退 HTTP 的 DNS 失败掩盖；`RESOURCE_HTTP_<code>` → `读取文件失败（HTTP code）`、`RESOURCE_FETCH_FAILED` → `文件暂时无法读取，请稍后重试`；
