@@ -31,7 +31,7 @@ writeFileSync(
     ),
     rules: {
       usage: { intervalMin: 0 },
-      lightChat: { enabled: true, simulate: true },
+      lightChat: { enabled: true, channel: 'simulated' },
       perf: { memoryMode: 2, warmPoolSize: -1 }
     }
   })
@@ -184,17 +184,17 @@ app.whenReady().then(async () => {
   // 6) 关闭模拟通道：聊天列明确显示不可用原因与打开网页入口，不伪造内容
   win.webContents.send('ui:openSettings')
   await wait(300)
-  await clickSeg('模拟演练通道', '关闭')
+  await clickSeg('试验通道', '关闭')
   await run("document.querySelector('.set-close').click()")
   await wait(800)
   const off = await chatText('a0')
-  assert.match(off, /尚无已验证的轻量通信通道/)
+  assert.match(off, /当前未启用轻量聊天试验通道/)
   assert.match(off, /打开完整网页/)
   assert.doesNotMatch(off, /模拟演练会话/)
 
   win.webContents.send('ui:openSettings')
   await wait(300)
-  await clickSeg('模拟演练通道', '开启')
+  await clickSeg('试验通道', '模拟演练')
   await run("document.querySelector('.set-close').click()")
   await wait(1000)
   assert.match(await chatText('a0'), /模拟演练会话/)

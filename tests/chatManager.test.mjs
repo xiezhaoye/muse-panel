@@ -8,21 +8,21 @@ import { MockChatTransport } from '../src/main/chat/mock.ts'
 const wait = (ms) => new Promise((r) => setTimeout(r, ms))
 
 function setup(opts = {}) {
-  let simulate = opts.simulate ?? true
+  let channel = opts.channel ?? 'simulated'
   const pushed = []
   const manager = new ChatManager({
-    simulate: () => simulate,
+    channel: () => channel,
     onSnapshot: (id, snap) => pushed.push([id, snap])
   })
-  return { manager, pushed, setSimulate: (v) => (simulate = v) }
+  return { manager, pushed, setChannel: (v) => (channel = v), setSimulate: (v) => (channel = v ? 'simulated' : 'none') }
 }
 
 test('关闭模拟通道：明确不可用并说明原因，不产生会话', async () => {
-  const { manager } = setup({ simulate: false })
+  const { manager } = setup({ channel: 'none' })
   const snap = manager.snapshot('a1')
   assert.equal(snap.available, false)
   assert.equal(snap.transport, 'none')
-  assert.match(snap.reason, /尚无已验证的轻量通信通道/)
+  assert.match(snap.reason, /当前未启用轻量聊天试验通道/)
   const r = await manager.send('a1', '你好')
   assert.equal(r.ok, false)
   assert.equal(r.snapshot.available, false)
@@ -136,7 +136,11 @@ test('向上按需加载更早历史：分页去重，实时窗口不受影响�
     ended: true
   }))
   mock.seed(b, { messages: rows, active: [], endedTurns: [] })
-  const manager = new ChatManager({ simulate: () => true, transportFactory: () => mock, onSnapshot: () => {} })
+  const manager = new ChatManager({
+    channel: () => 'simulated',
+    createTransport: () => mock,
+    onSnapshot: () => {}
+  })
   const first = await manager.setVisible('a1', true)
   assert.equal(first.messages.length, 30)
   assert.equal(first.messages[0].messageId, 'm40')
@@ -157,5 +161,43 @@ test('向上按需加载更早历史：分页去重，实时窗口不受影响�
   const p3 = await manager.loadOlder('a1')
   assert.equal(p3.older.length, 40)
   assert.equal(p3.messages.length, 30, '向上加载不改变实时窗口')
+  manager.dispose()
+})
+
+test('网页兼容通道需要宿主提供实现，否则明确不可用', async () => {
+  const manager = new ChatManager({ channel: () => 'webpage', onSnapshot: () => {} })
+  const snap = manager.snapshot('a1')
+  assert.equal(snap.available, false)
+  assert.equal(snap.transport, 'none')
+  assert.match(snap.reason, /网页兼容通道尚未连接/)
+  const r = await manager.send('a1', '你好')
+  assert.equal(r.ok, false)
+  manager.dispose()
+})
+
+test('跨账号搜索：命中实时窗口与更早分页，按时间倒序返回片段', async () => {
+  const mock = new MockChatTransport()
+  const b = await mock.bind('a1')
+  const rows = [
+    { messageId: 'm1', revision: 1, at: 1, role: 'user', text: '很早以前提到过青铜独角兽', ended: true },
+    { messageId: 'm2', revision: 1, at: 2, role: 'assistant', text: '普通回复', ended: true }
+  ]
+  for (let i = 3; i <= 40; i++) {
+    rows.push({ messageId: 'm' + i, revision: 1, at: i, role: i % 2 ? 'user' : 'assistant', text: '填充消息 ' + i, ended: true })
+  }
+  mock.seed(b, { messages: rows, active: [], endedTurns: [] })
+  const manager = new ChatManager({ channel: () => 'simulated', createTransport: () => mock, onSnapshot: () => {} })
+  const first = await manager.setVisible('a1', true)
+  assert.equal(first.messages.length, 30)
+  assert.equal(manager.search('青铜独角兽').length, 0, '还在翻页缓存之外')
+  await manager.loadOlder('a1')
+  const hits = manager.search('青铜独角兽')
+  assert.equal(hits.length, 1)
+  assert.equal(hits[0].accountId, 'a1')
+  assert.equal(hits[0].messageId, 'm1')
+  assert.equal(hits[0].role, 'user')
+  assert.match(hits[0].snippet, /青铜独角兽/)
+  assert.equal(manager.search('   ').length, 0)
+  assert.equal(manager.search('不存在的词').length, 0)
   manager.dispose()
 })

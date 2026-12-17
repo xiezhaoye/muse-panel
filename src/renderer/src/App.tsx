@@ -11,8 +11,10 @@ import { TabBar } from './components/TabBar'
 import { usePages } from './usePages'
 import { protectedPage } from './pagePolicy'
 import { registry } from './webviewRegistry'
-import { IconGear, IconSidebar } from './components/icons'
+import { IconGear, IconOverview, IconSearch, IconSidebar } from './components/icons'
 import { SettingsDialog, type UpdateState } from './components/SettingsDialog'
+import { OverviewPanel } from './components/OverviewPanel'
+import { SearchPanel } from './components/SearchPanel'
 
 // 碰撞检测：列很宽、组名条很小，默认的矩形重叠算法几乎判不到组上。
 // 拖账号时：指针落在某个组名上 → 该组；否则取指针横向所在的那一列（列是满高的，只看 x）。
@@ -68,6 +70,8 @@ export function App(): React.JSX.Element {
   // ---------- 更新进度 ----------
   const [updateState, setUpdateState] = useState<UpdateState>({ phase: 'idle' })
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [overviewOpen, setOverviewOpen] = useState(false)
+  const [searchOpen, setSearchOpen] = useState(false)
   const updateErrTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   useEffect(
     () =>
@@ -93,6 +97,35 @@ export function App(): React.JSX.Element {
   const markChatSeen = useCallback((id: string, messageId: string) => {
     setChatSeen((s) => (s[id] === messageId ? s : { ...s, [id]: messageId }))
   }, [])
+  // 打开状态总览时拉一次所有聊天类账号的当前快照（未连接的会返回不可用原因）
+  useEffect(() => {
+    if (!overviewOpen || !cfg) return
+    let alive = true
+    const ids = Object.values(cfg.accounts)
+      .filter((a) => effectiveViewMode(a, cfg.rules.lightChat) === 'chat')
+      .map((a) => a.id)
+    for (const id of ids) {
+      void window.panel.chat
+        .snapshot(id)
+        .then((snap) => {
+          if (alive) setChatSnaps((m) => ({ ...m, [id]: snap }))
+        })
+        .catch(() => {})
+    }
+    return () => {
+      alive = false
+    }
+  }, [overviewOpen, cfg])
+  const chatUnread = useMemo(() => {
+    const m: Record<string, number> = {}
+    for (const [id, snap] of Object.entries(chatSnaps)) {
+      const seen = chatSeen[id]
+      if (!seen || !snap.available) continue
+      const idx = snap.messages.findIndex((x) => x.messageId === seen)
+      if (idx >= 0) m[id] = snap.messages.slice(idx + 1).filter((x) => x.role === 'assistant').length
+    }
+    return m
+  }, [chatSnaps, chatSeen])
 
   // ---------- 初始化 ----------
   useEffect(() => {
@@ -398,7 +431,15 @@ export function App(): React.JSX.Element {
         )
         return
       }
-      const label = mode === 'chat' ? '轻量聊天（模拟演练）' : '完整网页'
+      const ch = c.rules.lightChat.channel
+      const label =
+        mode === 'chat'
+          ? ch === 'simulated'
+            ? '轻量聊天（模拟演练）'
+            : ch === 'webpage'
+              ? '轻量聊天（网页兼容）'
+              : '轻量聊天'
+          : '完整网页'
       const msg =
         `把组「${t.name}」的 ${eligible.length} 个账号切到${label}？` +
         (skipped.length ? `\n\n以下 ${skipped.length} 个账号默认跳过：\n${skipped.join('\n')}` : '')
@@ -408,6 +449,21 @@ export function App(): React.JSX.Element {
       })
     },
     [update]
+  )
+
+  // 从总览/搜索跳到某个账号所在的分组
+  const jumpToAccount = useCallback(
+    (accountId: string) => {
+      const c = cfgRef.current
+      if (!c) return
+      const tab = c.tabs.find((t) => t.accountIds.includes(accountId))
+      if (tab && c.window.activeTabId !== tab.id) {
+        pages.capture()
+        update((c2) => (c2.window.activeTabId = tab.id))
+      }
+      pages.select(accountId)
+    },
+    [pages, update]
   )
 
   const collapsedFlag = !!cfg?.window.sidebarCollapsed
@@ -590,6 +646,12 @@ export function App(): React.JSX.Element {
             </button>
           </div>
           <div className="sidebar-foot">
+            <button className="collapse-btn" title="状态总览" aria-label="状态总览" onClick={() => setOverviewOpen(true)}>
+              <IconOverview size={24} />
+            </button>
+            <button className="collapse-btn" title="跨组搜索" aria-label="跨组搜索" onClick={() => setSearchOpen(true)}>
+              <IconSearch size={24} />
+            </button>
             <button className="collapse-btn" title="设置" aria-label="设置" onClick={() => setSettingsOpen(true)}>
               <IconGear size={24} />
             </button>
@@ -635,6 +697,16 @@ export function App(): React.JSX.Element {
             </div>
           </SortableContext>
         </main>
+        <OverviewPanel
+          open={overviewOpen}
+          onClose={() => setOverviewOpen(false)}
+          cfg={cfg}
+          statuses={statuses}
+          chats={chatSnaps}
+          unread={chatUnread}
+          onJump={jumpToAccount}
+        />
+        <SearchPanel open={searchOpen} onClose={() => setSearchOpen(false)} cfg={cfg} onJump={jumpToAccount} />
         <SettingsDialog
           open={settingsOpen}
           onClose={() => setSettingsOpen(false)}

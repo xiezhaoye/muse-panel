@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer } from 'electron'
 import type { AppConfig, ProcMetric, Usage } from '../shared/types'
 import type { UsageReadResult, UsageStructured } from '../shared/usage-read'
 import type { ChatSnapshot } from '../shared/chat'
+import type { ChatSearchHit } from '../main/chat/manager'
 
 const CHANNELS = ['window:minimized', 'config:changed', 'usage:state', 'update:progress', 'ui:openSettings', 'chat:snapshot'] as const
 type Channel = (typeof CHANNELS)[number]
@@ -45,6 +46,7 @@ const api = {
     sync: (id: string): Promise<ChatSnapshot> => ipcRenderer.invoke('chat:sync', id),
     verify: (id: string, sendId: string): Promise<ChatSnapshot> => ipcRenderer.invoke('chat:verify', id, sendId),
     older: (id: string): Promise<ChatSnapshot> => ipcRenderer.invoke('chat:older', id),
+    search: (query: string, limit?: number): Promise<ChatSearchHit[]> => ipcRenderer.invoke('chat:search', query, limit),
     onSnapshot: (cb: (accountId: string, snapshot: ChatSnapshot) => void): (() => void) => {
       const h = (_e: unknown, accountId: string, snapshot: ChatSnapshot): void => cb(accountId, snapshot)
       ipcRenderer.on('chat:snapshot', h)

@@ -2,11 +2,14 @@
 import { DEFAULT_RULES, defaultConfig, emptyUsage, TAB_COLORS, type AppConfig } from './types.ts'
 import { DEFAULT_LIGHT_CHAT, type LightChatRules } from './chat.ts'
 
-function normalizeLightChat(raw: Partial<LightChatRules> | undefined): LightChatRules {
-  return {
-    enabled: typeof raw?.enabled === 'boolean' ? raw.enabled : DEFAULT_LIGHT_CHAT.enabled,
-    simulate: typeof raw?.simulate === 'boolean' ? raw.simulate : DEFAULT_LIGHT_CHAT.simulate
-  }
+function normalizeLightChat(raw: (Partial<LightChatRules> & { simulate?: boolean }) | undefined): LightChatRules {
+  const enabled = typeof raw?.enabled === 'boolean' ? raw.enabled : DEFAULT_LIGHT_CHAT.enabled
+  let channel: LightChatRules['channel']
+  if (raw?.channel === 'none' || raw?.channel === 'simulated' || raw?.channel === 'webpage') channel = raw.channel
+  // 兼容本日早期开发版的 simulate 布尔值
+  else if (typeof raw?.simulate === 'boolean') channel = raw.simulate ? 'simulated' : 'none'
+  else channel = DEFAULT_LIGHT_CHAT.channel
+  return { enabled, channel }
 }
 
 export function normalizeConfig(raw: Partial<AppConfig>): AppConfig {

@@ -23,7 +23,7 @@ writeFileSync(
     accounts: Object.fromEntries(ids.map((id) => [id, { id, name: id, viewMode: 'chat' }])),
     rules: {
       usage: { intervalMin: 0 },
-      lightChat: { enabled: true, simulate: true },
+      lightChat: { enabled: true, channel: 'simulated' },
       perf: { memoryMode: 2, warmPoolSize: -1 }
     }
   })

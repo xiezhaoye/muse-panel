@@ -53,7 +53,7 @@ export function ChatColumn({ account, visible, lightChat, onOpenWeb, onSeen }: P
     return () => {
       alive = false
     }
-  }, [account.id, visible, lightChat.enabled, lightChat.simulate])
+  }, [account.id, visible, lightChat.enabled, lightChat.channel])
 
   // 卸载（切回网页 / 删除列）时停止订阅
   useEffect(
@@ -192,6 +192,11 @@ export function ChatColumn({ account, visible, lightChat, onOpenWeb, onSeen }: P
   return (
     <div className="chat-col" data-account={account.id}>
       {snap?.simulated && <div className="chat-banner">模拟演练通道 · 非真实账号数据，不会发送到 Muse</div>}
+      {snap?.transport === 'web-compat' && (
+        <div className="chat-banner warn" title={snap.warning}>
+          网页兼容通道 · 后台加载该账号完整网页（非轻量）
+        </div>
+      )}
       {!snap ? (
         <div className="chat-placeholder">正在连接轻量聊天…</div>
       ) : !snap.available && !visible ? (
@@ -243,6 +248,11 @@ export function ChatColumn({ account, visible, lightChat, onOpenWeb, onSeen }: P
                   {m.text}
                   {m.role === 'assistant' && !m.ended && <span className="chat-caret" />}
                 </div>
+                {m.hasAttachment && (
+                  <button className="chat-attach" title="附件/卡片无法在轻量列完整展示" onClick={onOpenWeb}>
+                    含附件或卡片 · 在完整网页查看
+                  </button>
+                )}
               </div>
             ))}
             {local.map((s) => (
@@ -310,7 +320,13 @@ export function ChatColumn({ account, visible, lightChat, onOpenWeb, onSeen }: P
               className="chat-input"
               rows={2}
               value={draft}
-              placeholder={snap.simulated ? '输入消息（模拟演练，不会发到 Muse）' : '输入消息'}
+              placeholder={
+                snap.simulated
+                  ? '输入消息（模拟演练，不会发到 Muse）'
+                  : snap.transport === 'web-compat'
+                    ? '输入消息（网页兼容通道：真实账号）'
+                    : '输入消息'
+              }
               spellCheck={false}
               onChange={(e) => updateDraft(e.target.value)}
               onKeyDown={(e) => {

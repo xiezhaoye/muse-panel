@@ -86,10 +86,10 @@ const SECTIONS: Array<{ id: Section; label: string; icon: React.JSX.Element }> =
 
 const TITLES: Record<Section, string> = { general: '通用', update: '更新', about: '关于' }
 
-function Segmented(p: {
-  value: number
-  choices: Array<[number, string]>
-  onChange: (n: number) => void
+function Segmented<T extends string | number>(p: {
+  value: T
+  choices: Array<[T, string]>
+  onChange: (n: T) => void
   title?: string
 }): React.JSX.Element {
   return (
@@ -234,8 +234,20 @@ export function SettingsDialog({
                   <Row stacked label="轻量聊天（试验，P0）" desc="给列头菜单里的「轻量聊天」总开关。关闭后所有账号回到完整网页，原配置不变。">
                     <Segmented value={lightChat.enabled ? 1 : 0} choices={[[0, '关闭'], [1, '开启']]} onChange={(n) => onLightChat({ enabled: n === 1 })} />
                   </Row>
-                  <Row stacked label="模拟演练通道" desc="仅用于预览轻量聊天界面：不连接 Muse、不发送真实消息，列内会标注「模拟演练」。真实轻量通道尚无验证证据。">
-                    <Segmented value={lightChat.simulate ? 1 : 0} choices={[[0, '关闭'], [1, '开启']]} onChange={(n) => onLightChat({ simulate: n === 1 })} />
+                  <Row
+                    stacked
+                    label="试验通道"
+                    desc="模拟演练不联网、不发真实消息；网页兼容通道使用真实账号，但会在后台加载该账号的完整 Muse 网页（非轻量、占用额外内存）。目前尚无已验证的独立轻量通道。"
+                  >
+                    <Segmented
+                      value={lightChat.channel}
+                      choices={[
+                        ['none', '关闭'],
+                        ['simulated', '模拟演练'],
+                        ['webpage', '网页兼容']
+                      ]}
+                      onChange={(v) => onLightChat({ channel: v as LightChatRules['channel'] })}
+                    />
                   </Row>
                 </div>
                 <div className="set-group">

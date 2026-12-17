@@ -69,3 +69,18 @@ export const IconSidebar = ({ size }: P): React.JSX.Element => (
     <path d="m15.5 10-2 2 2 2" />
   </svg>
 )
+
+export const IconOverview = ({ size }: P): React.JSX.Element => (
+  <svg {...base(size)}>
+    <rect x="3.5" y="3.5" width="7" height="7" rx="1.5" />
+    <rect x="13.5" y="3.5" width="7" height="7" rx="1.5" />
+    <rect x="3.5" y="13.5" width="7" height="7" rx="1.5" />
+    <rect x="13.5" y="13.5" width="7" height="7" rx="1.5" />
+  </svg>
+)
+export const IconSearch = ({ size }: P): React.JSX.Element => (
+  <svg {...base(size)}>
+    <circle cx="11" cy="11" r="6.5" />
+    <path d="m16 16 4 4" />
+  </svg>
+)

@@ -23,7 +23,9 @@ import {
 } from './config'
 import { appendUsageLog, initUsageQueue, refreshUsage, saveUsage, usageQueueState } from './usage'
 import { ChatManager } from './chat/manager'
-import { effectiveViewMode } from '../shared/chat'
+import { SimulatedChatTransport } from './chat/simulated'
+import { WebpageChatTransport } from './chat/webpage'
+import { effectiveViewMode, type LightChatChannel } from '../shared/chat'
 import { checkForUpdates, initUpdater, installUpdate, pendingUpdateVersion } from './updater'
 import type { AppConfig } from '../shared/types'
 import { usageScrapeScript, type UsageReadResult, type UsageStructured } from '../shared/usage-read'
@@ -325,6 +327,7 @@ function registerIpc(): void {
   ipcMain.handle('chat:sync', (e, id) => chatApi(e).sync(knownAccount(id)))
   ipcMain.handle('chat:verify', (e, id, sendId) => chatApi(e).verify(knownAccount(id), String(sendId ?? '')))
   ipcMain.handle('chat:older', (e, id) => chatApi(e).loadOlder(knownAccount(id)))
+  ipcMain.handle('chat:search', (e, query, limit) => chatApi(e).search(String(query ?? ''), Number(limit) || 50))
   ipcMain.handle('dialog:confirm', async (_e, message: string) => {
     if (!win) return false
     const r = await dialog.showMessageBox(win, { type: 'warning', buttons: ['取消', '确定'], defaultId: 0, cancelId: 0, message })
@@ -343,8 +346,12 @@ app.whenReady().then(() => {
   // 账号页面里用不上拼写检查，关掉省一点内存和 CPU
   app.on('session-created', (ses) => ses.setSpellCheckerEnabled(false))
   const cfg = loadConfig()
+  // 账号网页兼容通道用普通 Chrome UA（与 webview 一致）
+  const webpageTransport = new WebpageChatTransport({ homeUrl: 'https://muse.ai/' })
+  const simulatedTransport = new SimulatedChatTransport()
   chat = new ChatManager({
-    simulate: () => getConfig().rules.lightChat.simulate,
+    channel: () => getConfig().rules.lightChat.channel,
+    createTransport: (ch: 'simulated' | 'webpage') => (ch === 'simulated' ? simulatedTransport : webpageTransport),
     onSnapshot: (accountId, snapshot) => send('chat:snapshot', accountId, snapshot)
   })
   buildMenu()

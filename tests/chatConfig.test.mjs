@@ -65,6 +65,7 @@ test('旧配置升级：原有字段、账号顺序、分组、固定、休眠�
   assert.equal(a1.viewMode, undefined)
   assert.equal(c.accounts.a3.viewMode, undefined, '非法 viewMode 被移除')
   assert.deepEqual(c.rules.lightChat, DEFAULT_LIGHT_CHAT)
+  assert.equal(c.rules.lightChat.channel, 'simulated')
 })
 
 test('轻量聊天开关关闭后所有账号回到网页，固定页不偷偷加载轻量列', () => {
@@ -76,7 +77,7 @@ test('轻量聊天开关关闭后所有账号回到网页，固定页不偷偷�
 
   const off = normalizeConfig({ ...structuredClone(legacy), rules: { ...legacy.rules, lightChat: { enabled: false } } })
   assert.equal(off.rules.lightChat.enabled, false)
-  assert.equal(off.rules.lightChat.simulate, DEFAULT_LIGHT_CHAT.simulate)
+  assert.equal(off.rules.lightChat.channel, DEFAULT_LIGHT_CHAT.channel)
   assert.equal(off.accounts.a1.viewMode, undefined)
   assert.equal(off.accounts.a2.pinned, true)
   // 原账号与配置没有被清掉
@@ -91,4 +92,16 @@ test('显式选择轻量聊天保留在配置里，重新归一化不丢', () =>
   const again = normalizeConfig(structuredClone(c))
   assert.equal(again.accounts.a2.viewMode, 'chat')
   assert.equal(again.accounts.a2.pinned, true, '固定标记保留，但只对网页生效')
+})
+
+test('试验通道取值校验与旧 simulate 字段迁移', () => {
+  const mk = (lightChat) => normalizeConfig({ rules: { lightChat } })
+  assert.equal(mk({ simulate: false }).rules.lightChat.channel, 'none')
+  assert.equal(mk({ simulate: true }).rules.lightChat.channel, 'simulated')
+  assert.equal(mk({ channel: 'webpage', enabled: true }).rules.lightChat.channel, 'webpage')
+  assert.equal(mk({ channel: 'bogus' }).rules.lightChat.channel, 'simulated')
+  // 归一化后不再保留旧 simulate 字段
+  const c = mk({ simulate: false, enabled: true })
+  assert.equal('simulate' in c.rules.lightChat, false)
+  assert.equal(c.rules.lightChat.enabled, true)
 })

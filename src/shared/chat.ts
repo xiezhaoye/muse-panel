@@ -3,14 +3,21 @@
 
 export type ViewMode = 'web' | 'chat'
 
+/**
+ * 试验通道：
+ * - none：不启用（列内明确显示不可用）
+ * - simulated：本机模拟演练（不连接 Muse、不发真实消息）
+ * - webpage：网页兼容通道（真实账号，后台加载该账号的完整 Muse 网页；非轻量）
+ */
+export type LightChatChannel = 'none' | 'simulated' | 'webpage'
+
 export interface LightChatRules {
   /** 轻量聊天总开关。关闭后所有账号回到完整网页，原配置不变。 */
   enabled: boolean
-  /** 模拟演练通道。仅用于查看界面，不连接 Muse、不发送真实消息。 */
-  simulate: boolean
+  channel: LightChatChannel
 }
 
-export const DEFAULT_LIGHT_CHAT: LightChatRules = { enabled: true, simulate: true }
+export const DEFAULT_LIGHT_CHAT: LightChatRules = { enabled: true, channel: 'simulated' }
 
 /** 账号实际生效的展示方式：休眠优先于模式；轻量聊天总开关关闭时一律回网页。 */
 export function effectiveViewMode(
@@ -38,6 +45,8 @@ export type Message = {
   executionId?: string
   userMessageId?: string
   sendId?: string // 仅可信的上游关联
+  /** 网页兼容通道：该消息带附件/卡片等复杂展示（轻量端只提示，不渲染） */
+  hasAttachment?: boolean
 }
 
 export type Send = Binding & {
@@ -87,9 +96,9 @@ export type ChatView = {
 /** 主进程发给渲染层的只读快照（普通数据，不含函数/凭据） */
 export interface ChatSnapshot {
   accountId: string
-  /** 是否存在可用的会话通道（当前仅有模拟演练通道） */
+  /** 是否存在可用的会话通道 */
   available: boolean
-  transport: 'simulated' | 'none'
+  transport: 'simulated' | 'web-compat' | 'none'
   simulated: boolean
   /** 不可用时的原因（显示给用户，不静默失败） */
   reason?: string
@@ -103,6 +112,8 @@ export interface ChatSnapshot {
   /** 向上按需加载的更早消息（去重后） */
   older: Message[]
   hasMoreHistory: boolean
+  /** 网页兼容通道明确标注：占用一个后台账号网页（非轻量） */
+  warning?: string
   local: Send[]
   active: Work[]
   sends: Send[]

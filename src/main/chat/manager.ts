@@ -3,27 +3,39 @@
 // 渲染层只通过受限 IPC 拿普通数据快照并提交文本。
 // 日志默认只记脱敏标识、耗时与事件类型，不记录正文或凭据。
 import type { Binding, ChatEvent, ChatTransport, HistoryQuery, Message, Payload, Send } from './model.ts'
-import type { ChatSnapshot } from '../../shared/chat.ts'
+import type { ChatSnapshot, LightChatChannel } from '../../shared/chat.ts'
 import { unavailableSnapshot } from '../../shared/chat.ts'
 import { batchSnapshots } from './batch.ts'
 import { ChatSession } from './session.ts'
 import { SimulatedChatTransport } from './simulated.ts'
 
+export interface ChatSearchHit {
+  accountId: string
+  messageId: string
+  role: string
+  at: number
+  text: string
+  snippet: string
+}
+
 export interface ChatManagerOptions {
-  /** 模拟演练通道开关（来自配置 lightChat.simulate） */
-  simulate: () => boolean
+  /** 试验通道（来自配置 lightChat.channel） */
+  channel: () => LightChatChannel
   /** 把某个账号的最新快照推给渲染层 */
   onSnapshot: (accountId: string, snapshot: ChatSnapshot) => void
   /** 可选脱敏日志出口 */
   log?: (line: { accountId: string; kind: string; ms?: number }) => void
-  /** 测试注入：返回自定义通道实例；省略时按 simulate 使用内置模拟演练通道 */
-  transportFactory?: () => ChatTransport | null
+  /**
+   * 可选：注入通道实例。省略时 simulated 用内置模拟演练通道；
+   * webpage（网页兼容通道）需要宿主传入（依赖 Electron，不在纯逻辑层导入）。
+   */
+  createTransport?: (channel: 'simulated' | 'webpage') => ChatTransport | null
 }
 
 interface Entry {
   accountId: string
   transport: ChatTransport
-  simulated: boolean
+  channel: 'simulated' | 'webpage'
   binding?: Binding
   session?: ChatSession
   stop?: () => void
@@ -48,7 +60,7 @@ function errText(err: unknown): string {
 
 export class ChatManager {
   private entries = new Map<string, Entry>()
-  private simulated: SimulatedChatTransport | null = null
+  private transportInstance: { channel: 'simulated' | 'webpage'; transport: ChatTransport } | null = null
   private opts: ChatManagerOptions
 
   constructor(opts: ChatManagerOptions) {
@@ -60,14 +72,36 @@ export class ChatManager {
     optsLog(this.opts, { accountId, kind, ms })
   }
 
+  private releaseTransport(): void {
+    const cur = this.transportInstance
+    this.transportInstance = null
+    try {
+      cur?.transport.dispose?.()
+    } catch {}
+  }
+
   private transport(): ChatTransport | null {
-    if (!this.opts.simulate()) return null
-    if (this.opts.transportFactory) return this.opts.transportFactory()
-    if (!this.simulated) this.simulated = new SimulatedChatTransport()
-    return this.simulated
+    const ch = this.opts.channel()
+    if (ch === 'none') {
+      this.releaseTransport()
+      return null
+    }
+    if (!this.transportInstance || this.transportInstance.channel !== ch) {
+      this.releaseTransport()
+      const t = this.opts.createTransport
+        ? this.opts.createTransport(ch)
+        : ch === 'simulated'
+          ? new SimulatedChatTransport()
+          : null
+      if (!t) return null
+      this.transportInstance = { channel: ch, transport: t }
+    }
+    return this.transportInstance.transport
   }
 
   private ensureEntry(accountId: string): Entry | null {
+    const channel = this.opts.channel()
+    if (channel === 'none') return null
     const transport = this.transport()
     if (!transport) return null
     const existing = this.entries.get(accountId)
@@ -75,7 +109,7 @@ export class ChatManager {
     const entry: Entry = {
       accountId,
       transport,
-      simulated: true,
+      channel,
       visible: false,
       error: null,
       queue: Promise.resolve(),
@@ -116,8 +150,11 @@ export class ChatManager {
     return {
       accountId,
       available: true,
-      transport: entry.simulated ? 'simulated' : 'none',
-      simulated: entry.simulated,
+      transport: entry.channel === 'simulated' ? 'simulated' : 'web-compat',
+      simulated: entry.channel === 'simulated',
+      ...(entry.channel === 'webpage'
+        ? { warning: '网页兼容通道：后台加载该账号完整 Muse 网页（非轻量，占用额外内存），列隐藏且空闲时释放' }
+        : {}),
       conversationId: s.binding.conversationId,
       epoch: s.binding.epoch,
       connection: s.connection,
@@ -136,9 +173,11 @@ export class ChatManager {
 
   private reason(accountId: string): string {
     void accountId
-    if (!this.opts.simulate()) {
-      return '尚无已验证的轻量通信通道（真实账号需单独授权验证）。可在「设置 → 通用」开启「模拟演练通道」查看界面，或打开完整网页。'
+    const ch = this.opts.channel()
+    if (ch === 'none') {
+      return '当前未启用轻量聊天试验通道：请在「设置 → 通用 → 试验通道」选择「模拟演练」或「网页兼容（后台网页）」，或打开完整网页。'
     }
+    if (ch === 'webpage') return '网页兼容通道尚未连接，请重新切换到轻量聊天，或打开完整网页。'
     return '模拟通道尚未连接，请重新切换到轻量聊天，或打开完整网页。'
   }
 
@@ -333,6 +372,37 @@ export class ChatManager {
     })
   }
 
+  /** 跨账号搜索已连接列的消息（当前实时窗口 + 已加载的更早分页；纯内存） */
+  search(query: string, limit = 50): ChatSearchHit[] {
+    const q = query.trim().toLowerCase()
+    if (!q) return []
+    const hits: ChatSearchHit[] = []
+    for (const entry of this.entries.values()) {
+      const s = entry.session
+      if (!s || entry.disposed) continue
+      const seen = new Set<string>()
+      const scan = (m: Message): void => {
+        if (seen.has(m.messageId) || m.role === 'subtask') return
+        seen.add(m.messageId)
+        const idx = m.text.toLowerCase().indexOf(q)
+        if (idx < 0) return
+        const start = Math.max(0, idx - 40)
+        hits.push({
+          accountId: entry.accountId,
+          messageId: m.messageId,
+          role: m.role,
+          at: m.at,
+          text: m.text,
+          snippet: (start > 0 ? '…' : '') + m.text.slice(start, idx + q.length + 60) + (idx + q.length + 60 < m.text.length ? '…' : '')
+        })
+      }
+      for (const m of s.messages) scan(m)
+      for (const m of entry.older) scan(m)
+    }
+    hits.sort((a, b) => b.at - a.at)
+    return hits.slice(0, Math.max(1, Math.min(200, limit)))
+  }
+
   /** 向上按需加载更早历史（每次一页，去重后并入 older） */
   loadOlder(accountId: string): Promise<ChatSnapshot> {
     const entry = this.entries.get(accountId)
@@ -385,14 +455,18 @@ export class ChatManager {
       entry.batch.close()
       this.entries.delete(id)
     }
-    this.simulated?.dispose()
-    this.simulated = null
+    this.releaseTransport()
     for (const id of removed) this.opts.onSnapshot(id, this.build(id, undefined))
   }
 
-  /** 配置变化时清理已删除账号、切回网页的账号，或关闭模拟通道 */
+  /** 配置变化时清理已删除账号、切回网页的账号；关闭通道或换通道时清空重建 */
   prune(validAccountIds: Set<string>): void {
-    if (!this.opts.simulate()) {
+    const ch = this.opts.channel()
+    if (ch === 'none') {
+      this.clearAll()
+      return
+    }
+    if (this.transportInstance && this.transportInstance.channel !== ch) {
       this.clearAll()
       return
     }
