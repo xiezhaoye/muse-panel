@@ -56,7 +56,7 @@
 - M4 Electron 回归：`tests/p1.cjs`、`tests/p2.cjs`、`tests/p3.cjs`、`tests/p3-unconnected.cjs`、`tests/chat.cjs`、`tests/chat8.cjs`、`tests/pages.cjs` 全部 PASS。
 - 真实只读验证：`RESOURCE REAL PASS`（生成物 `/fs/raw` 1910 字节）、`SESSIONS/UNREAD REAL PASS`（未读/会话列表/旁聊只读切换，零写入）。
 - 版本：`0.4.0`；产物已本地构建：`MusePanel_0.4.0_arm64.dmg`、`MusePanel_0.4.0_arm64.zip`（M1 `dist/`）。
-- **发布说明**：按用户指示，因网络原因**暂缓大文件上传**（R2/GitHub Release 的 dmg/zip 上传、landing 部署与 M4 正式 App 覆盖更新未执行）；代码提交本地 `main` 并推送到 GitHub 仓库（如网络可用）。
+- **发布说明**：按用户指示，因网络原因**暂缓大文件上传**（R2/GitHub Release 的 dmg/zip 上传、landing 部署与 M4 正式 App 覆盖更新未执行）；代码提交已推送到 GitHub `origin/main`（`e2db104`），tag/Release 待大文件上传恢复后执行。已做本地打包 app 启动冒烟测试（0.4.0 进程正常启动）。
 
 ## 5. 持续观察结果（实际 23.4 分钟，用户要求以当前时间为准停止）
 
