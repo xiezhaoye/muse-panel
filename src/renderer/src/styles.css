@@ -282,21 +282,21 @@ body.dnd-active .webview-holder { pointer-events: none; } /* 拖拽时 webview �
 
 /* ---------- 轻量聊天列（借鉴原网页聊天气泡与胶囊输入框风格） ---------- */
 .chat-col {
-  --chat-bg: #fbfbfa;
-  --chat-bubble: #f1efed;
-  --chat-user: #e9edf5;
+  --chat-bg: #fbfbfb;
+  --chat-bubble: #e6e7e9;
+  --chat-user: #dde5f2;
   --chat-compose: #ffffff;
-  --chat-code-bg: rgba(31, 31, 29, .06);
+  --chat-code-bg: rgba(31, 31, 29, .07);
   position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column;
   background: var(--chat-bg); color: var(--text);
 }
 @media (prefers-color-scheme: dark) {
   .chat-col {
     --chat-bg: #1d1d1c;
-    --chat-bubble: #2b2b29;
-    --chat-user: #2f3744;
+    --chat-bubble: #303031;
+    --chat-user: #333c4a;
     --chat-compose: #242422;
-    --chat-code-bg: rgba(255, 255, 255, .08);
+    --chat-code-bg: rgba(255, 255, 255, .09);
   }
 }
 .chat-col.has-approval { box-shadow: inset 0 3px 0 var(--warn); }
@@ -348,7 +348,6 @@ body.dnd-active .webview-holder { pointer-events: none; } /* 拖拽时 webview �
 .chat-text strong { font-weight: 650; }
 .chat-inline-code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; background: var(--chat-code-bg); padding: 1px 4px; border-radius: 4px; }
 .chat-code { margin: 8px 0 2px; padding: 10px 12px; border-radius: 10px; background: var(--chat-code-bg); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; line-height: 1.55; overflow-x: auto; white-space: pre; }
-.chat-owner { display: inline-block; margin-bottom: 3px; font-size: 11px; color: var(--warn); }
 .chat-caret { display: inline-block; width: 6px; height: 13px; margin-left: 3px; vertical-align: -2px; border-radius: 1px; background: currentColor; opacity: .45; animation: chat-blink 1s steps(2) infinite; }
 @keyframes chat-blink { 50% { opacity: 0; } }
 .chat-send-state { margin-top: 5px; font-size: 11px; color: var(--muted); }
@@ -365,6 +364,15 @@ body.dnd-active .webview-holder { pointer-events: none; } /* 拖拽时 webview �
 .chat-work.approval.action:hover { background: rgba(212,121,28,.25); }
 .chat-error { flex: none; padding: 5px 14px; font-size: 12px; color: var(--danger); }
 .chat-composer { flex: none; padding: 8px 12px 12px; background: var(--chat-bg); }
+.chat-file-input { display: none; }
+.chat-pending-attachments { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 4px 7px; }
+.chat-pending-chip {
+  display: inline-flex; align-items: center; gap: 4px; max-width: 240px; padding: 3px 6px 3px 9px;
+  border-radius: 999px; background: var(--panel); border: 1px solid var(--line); font-size: 11.5px; color: var(--text);
+}
+.chat-pending-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-pending-remove { border: 0; background: none; color: var(--muted); width: 18px; height: 18px; border-radius: 50%; line-height: 16px; padding: 0; font-size: 14px; }
+.chat-pending-remove:hover { background: rgba(127,127,127,.16); color: var(--text); }
 .chat-compose-pill {
   display: flex; align-items: flex-end; gap: 6px; padding: 5px 7px 5px 8px;
   background: var(--chat-compose); border: 1px solid var(--line); border-radius: 24px;

@@ -2,7 +2,8 @@
 // 不加载任何账号网页 / BrowserWindow。协议经逆向验证（Noise XX + protobuf 帧 + HTTP-over-Noise）。
 import { readFileSync, writeFileSync, mkdirSync, chmodSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import type { AttachmentInfo, Binding, ChatEvent, ChatTransport, History, HistoryQuery, Message, Payload, Send, Work } from '../model.ts'
+import type { Binding, ChatEvent, ChatTransport, History, HistoryQuery, Message, Payload, Send, Work } from '../model.ts'
+import type { AttachmentInfo, PendingAttachmentInput } from '../../../shared/chat.ts'
 import { GatewayClient, type GatewayFetch, type HttpRequestInit, type HttpResult } from './gateway.ts'
 
 const logClean = (kind: string, extra?: Record<string, unknown>): void => {
@@ -1489,7 +1490,7 @@ export class LightweightChatTransport implements ChatTransport {
     this.emit(st, { event: 'send.unknown', sendId })
   }
 
-  async send(binding: Binding, send: Send): Promise<string> {
+  async send(binding: Binding, send: Send, attachments?: PendingAttachmentInput[]): Promise<string> {
     const st = this.channel(binding)
     const client = st.client
     if (!client || !st.connected) {
@@ -1522,10 +1523,22 @@ export class LightweightChatTransport implements ChatTransport {
     }
     st.pending.set(send.sendId, pending)
     try {
+      const items: Array<Record<string, unknown>> = []
+      if (send.text) items.push({ type: 'text', text: send.text })
+      for (const att of attachments ?? []) {
+        const mime = att.mime || 'application/octet-stream'
+        items.push({
+          type: mime.startsWith('image/') ? 'image' : 'file',
+          mime_type: mime,
+          data_base64: att.dataBase64,
+          filename: att.name
+        })
+      }
+      if (!items.length) items.push({ type: 'text', text: send.text })
       const res = await client.http({
         verb: 'POST',
         path: '/chat/stream',
-        body: { items: [{ type: 'text', text: send.text }], node_id: st.deviceId, capabilities: [] },
+        body: { items, node_id: st.deviceId, capabilities: [] },
         timeoutMs: 60_000
       })
       const data = res.status >= 200 && res.status < 300 ? parseJson(res.text) : null

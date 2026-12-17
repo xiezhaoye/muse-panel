@@ -13,13 +13,13 @@ export type {
   ChatEvent
 } from '../../shared/chat.ts'
 
-import type { Binding, ChatEvent, History, HistoryQuery, Payload, Send } from '../../shared/chat.ts'
+import type { Binding, ChatEvent, History, HistoryQuery, Payload, PendingAttachmentInput, Send } from '../../shared/chat.ts'
 
 export interface ChatTransport {
   bind(accountId: string): Promise<Binding & { userId: string }>
   readHistory(binding: Binding, query: HistoryQuery): Promise<History>
   subscribe(binding: Binding, receive: (event: ChatEvent) => void): () => void
-  send(binding: Binding, send: Send): Promise<string>
+  send(binding: Binding, send: Send, attachments?: PendingAttachmentInput[]): Promise<string>
   /** 停止当前生成（如支持）；返回是否已请求取消 */
   cancel?(binding: Binding): Promise<boolean>
   verify(binding: Binding, sendId: string): Promise<string | undefined>

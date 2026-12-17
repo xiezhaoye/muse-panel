@@ -201,11 +201,12 @@ export class SimulatedChatTransport implements ChatTransport {
         text: send.text,
         ended: true,
         turnId,
-        sendId: send.sendId
+        sendId: send.sendId,
+        ...(send.attachments?.length ? { hasAttachment: true, attachments: send.attachments } : {})
       })
       this.emit(b, { event: 'send.verified', sendId: send.sendId, messageId: userId })
 
-      const quote = send.text.length > 80 ? send.text.slice(0, 80) + '…' : send.text
+      const quote = send.text ? (send.text.length > 80 ? send.text.slice(0, 80) + '…' : send.text) : '（附件）'
       const chunks = [
         '（模拟演练回复，非真实模型输出）\n已收到你的消息：\n',
         quote,

@@ -66,8 +66,25 @@ export type Send = Binding & {
   sendId: string
   localId: string
   text: string
+  /** 仅附件的发送元数据（不含文件内容） */
+  attachments?: AttachmentInfo[]
   phase: 'observed' | 'failed-before-submit' | 'submitted' | 'verified' | 'unknown'
   messageId?: string
+}
+
+/** 渲染层选择并交给主进程的待发送附件（主进程内存暂存，不写盘） */
+export type PendingAttachmentInput = {
+  name: string
+  mime: string
+  size: number
+  dataBase64: string
+}
+
+export type PendingAttachmentInfo = {
+  id: string
+  name: string
+  mime: string
+  size: number
 }
 
 export type Work = { turnId: string; workId: string; kind: 'tool' | 'subtask' | 'approval' }
@@ -129,6 +146,8 @@ export interface ChatSnapshot {
   older: Message[]
   hasMoreHistory: boolean
   local: Send[]
+  /** 尚未发送的附件（仅元数据；内容只在主进程内存） */
+  pendingAttachments?: PendingAttachmentInfo[]
   active: Work[]
   sends: Send[]
   /** turnId → 状态文案（待核对 / 等待审批 / 进行中 / 本轮回复结束 / 等待后续） */

@@ -177,6 +177,7 @@ export function ChatColumn({ account, visible, lightChat, onOpenWeb, onSeen }: P
   const [unread, setUnread] = useState(0)
   const listRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
+  const fileRef = useRef<HTMLInputElement>(null)
   const followRef = useRef(true)
   const prevCount = useRef(0)
   const prevOlder = useRef(0)
@@ -294,9 +295,51 @@ export function ChatColumn({ account, visible, lightChat, onOpenWeb, onSeen }: P
     setUnread(0)
   }
 
+  const attachFiles = async (files: FileList | null): Promise<void> => {
+    if (!files?.length) return
+    setActionError(null)
+    for (const file of Array.from(files)) {
+      if (file.size > 8 * 1024 * 1024) {
+        setActionError(`「${file.name}」超过轻量模式 8MB 上限`)
+        continue
+      }
+      try {
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+          const fr = new FileReader()
+          fr.onload = () => resolve(String(fr.result ?? ''))
+          fr.onerror = () => reject(fr.error ?? new Error('读取文件失败'))
+          fr.readAsDataURL(file)
+        })
+        const idx = dataUrl.indexOf(',')
+        const dataBase64 = idx >= 0 ? dataUrl.slice(idx + 1) : dataUrl
+        const r = await window.panel.chat.attach(account.id, {
+          name: file.name,
+          mime: file.type || 'application/octet-stream',
+          size: file.size,
+          dataBase64
+        })
+        setSnap(r.snapshot)
+        if (!r.ok) setActionError(r.error ?? '添加附件失败')
+      } catch (e) {
+        setActionError(String(e))
+      }
+    }
+    if (fileRef.current) fileRef.current.value = ''
+  }
+
+  const removeAttachment = async (id: string): Promise<void> => {
+    setActionError(null)
+    try {
+      setSnap(await window.panel.chat.removeAttachment(account.id, id))
+    } catch (e) {
+      setActionError(String(e))
+    }
+  }
+
   const submit = async (): Promise<void> => {
     const text = draft
-    if (!text.trim() || sending) return
+    const hasAttachments = (snap?.pendingAttachments?.length ?? 0) > 0
+    if ((!text.trim() && !hasAttachments) || sending) return
     setActionError(null)
     setSending(true)
     try {
@@ -438,7 +481,6 @@ export function ChatColumn({ account, visible, lightChat, onOpenWeb, onSeen }: P
                   {showTime && <div className="chat-time">{formatTime(m.at)}</div>}
                   <div className={`chat-row ${m.role}`}>
                     <div className={`chat-msg ${m.role}`}>
-                      {m.role === 'assistant' && m.owner === '归属未确定' && <span className="chat-owner">归属未确定</span>}
                       <MessageBody text={m.text} />
                       {m.role === 'assistant' && !m.ended && <span className="chat-caret" />}
                       <AttachmentCards items={m.attachments} hasAttachment={m.hasAttachment} onOpenWeb={onOpenWeb} />
@@ -452,6 +494,7 @@ export function ChatColumn({ account, visible, lightChat, onOpenWeb, onSeen }: P
                 <div className="chat-row user">
                   <div className="chat-msg user local">
                     <MessageBody text={s.text} />
+                    <AttachmentCards items={s.attachments} hasAttachment={!!s.attachments?.length} onOpenWeb={onOpenWeb} />
                     <div className={`chat-send-state ${s.phase}`}>
                       {s.phase === 'observed' && '发送中…'}
                       {s.phase === 'submitted' && '已提交，待核对'}
@@ -517,15 +560,36 @@ export function ChatColumn({ account, visible, lightChat, onOpenWeb, onSeen }: P
           )}
           {(actionError ?? snap.error) && <div className="chat-error">{actionError ?? snap.error}</div>}
           <div className="chat-composer">
+            <input
+              ref={fileRef}
+              className="chat-file-input"
+              type="file"
+              multiple
+              onChange={(e) => void attachFiles(e.target.files)}
+            />
+            {(snap.pendingAttachments?.length ?? 0) > 0 && (
+              <div className="chat-pending-attachments">
+                {snap.pendingAttachments!.map((a) => (
+                  <span key={a.id} className="chat-pending-chip" title={`${a.name} · ${formatSize(a.size)}`}>
+                    <span className="chat-pending-name">{a.name}</span>
+                    <button
+                      className="chat-pending-remove"
+                      title="移除附件"
+                      aria-label={`移除 ${a.name}`}
+                      onClick={() => void removeAttachment(a.id)}
+                    >
+                      ×
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
             <div className="chat-compose-pill">
               <button
                 className="chat-plus"
-                title={onOpenWeb ? '上传附件/卡片（在完整网页中）' : '轻量列暂不支持上传附件'}
-                aria-label="附件"
-                onClick={() => {
-                  if (onOpenWeb) onOpenWeb()
-                  else setActionError('轻量列暂不支持上传附件，请到完整网页处理。')
-                }}
+                title="添加图片或文件（单个 ≤8MB，最多 5 个）"
+                aria-label="添加附件"
+                onClick={() => fileRef.current?.click()}
               >
                 <IconPlus />
               </button>
@@ -559,7 +623,7 @@ export function ChatColumn({ account, visible, lightChat, onOpenWeb, onSeen }: P
                   className="chat-round-btn chat-send"
                   title="发送"
                   aria-label="发送"
-                  disabled={!draft.trim() || busy}
+                  disabled={(!draft.trim() && (snap.pendingAttachments?.length ?? 0) === 0) || busy}
                   onClick={() => void submit()}
                 >
                   <IconArrowUp />

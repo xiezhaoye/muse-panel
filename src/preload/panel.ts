@@ -1,7 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type { AppConfig, ProcMetric, Usage } from '../shared/types'
 import type { UsageReadResult, UsageStructured } from '../shared/usage-read'
-import type { ChatSnapshot } from '../shared/chat'
+import type { ChatSnapshot, PendingAttachmentInput } from '../shared/chat'
 import type { ChatSearchHit } from '../main/chat/manager'
 
 const CHANNELS = ['window:minimized', 'config:changed', 'usage:state', 'update:progress', 'ui:openSettings', 'chat:snapshot'] as const
@@ -44,6 +44,9 @@ const api = {
     send: (id: string, text: string, resendOf?: string): Promise<{ ok: boolean; error?: string; snapshot: ChatSnapshot }> =>
       ipcRenderer.invoke('chat:send', id, text, resendOf),
     cancel: (id: string): Promise<{ ok: boolean; error?: string; snapshot: ChatSnapshot }> => ipcRenderer.invoke('chat:cancel', id),
+    attach: (id: string, input: PendingAttachmentInput): Promise<{ ok: boolean; error?: string; snapshot: ChatSnapshot }> =>
+      ipcRenderer.invoke('chat:attach', id, input),
+    removeAttachment: (id: string, attachmentId: string): Promise<ChatSnapshot> => ipcRenderer.invoke('chat:removeAttachment', id, attachmentId),
     sync: (id: string): Promise<ChatSnapshot> => ipcRenderer.invoke('chat:sync', id),
     verify: (id: string, sendId: string): Promise<ChatSnapshot> => ipcRenderer.invoke('chat:verify', id, sendId),
     older: (id: string): Promise<ChatSnapshot> => ipcRenderer.invoke('chat:older', id),

@@ -82,6 +82,36 @@ app.whenReady().then(async () => {
   assert.ok(structure.pillRadius >= 18, `输入框应为胶囊圆角，实际 ${structure.pillRadius}`)
   assert.ok(structure.bubbleRadius >= 12, `消息应为圆角气泡，实际 ${structure.bubbleRadius}`)
   assert.ok(structure.placeholder.length > 0, '输入框缺少占位文案')
+  const bubbleBg = await run(`getComputedStyle(document.querySelector('${col} .chat-msg.assistant')).backgroundColor`)
+  assert.equal(bubbleBg, 'rgb(230, 231, 233)', '助手回复气泡应使用原网页的灰色底 #e6e7e9')
+
+  // 加号只打开本列文件选择，绝不切换到完整网页/创建 webview
+  const plusCheck = await run(`(() => {
+    const root = document.querySelector('${col}')
+    const input = root.querySelector('.chat-file-input')
+    if (!input) return { ok: false, reason: 'no-file-input' }
+    let clicked = false
+    const h = () => { clicked = true }
+    input.addEventListener('click', h)
+    root.querySelector('.chat-plus').click()
+    input.removeEventListener('click', h)
+    return { ok: clicked, webviews: document.querySelectorAll('webview').length, stillChat: !!document.querySelector('${col}') }
+  })()`)
+  assert.equal(plusCheck.ok, true, '点击加号应打开文件选择')
+  assert.equal(plusCheck.webviews, 0, '点击加号不得创建账号网页')
+  assert.equal(plusCheck.stillChat, true, '点击加号不得切走轻量聊天列')
+
+  // 通过轻量附件接口加入图片附件 -> 显示待发送 chip -> 发送后进入消息气泡并清空 chip
+  const attachRes = await run(`window.panel.chat.attach('a0', { name: 'tiny.png', mime: 'image/png', size: 5, dataBase64: 'aGVsbG8=' })`)
+  assert.equal(attachRes.ok, true)
+  assert.equal(attachRes.snapshot.pendingAttachments.length, 1)
+  await wait(200)
+  assert.equal(await run(`document.querySelectorAll('${col} .chat-pending-chip').length`), 1, '应显示待发送附件 chip')
+  await setText('带附件的消息')
+  await run(`document.querySelector('${col} .chat-send').click()`)
+  assert.ok(await waitFor(async () => await run(`document.querySelectorAll('${col} .chat-pending-chip').length === 0`), 3000), '发送成功后应清空待发送附件')
+  assert.ok(await waitFor(async () => (await run(`document.querySelector('${col} .chat-attach-card')?.innerText || ''`)).includes('tiny.png'), 3000), '发送后的用户消息应显示附件卡片')
+  await wait(1300)
 
   // 2) 发送后进入流式，出现停止按钮；点击停止后结束气泡且不追加后续片段
   await setText('P1 流式与停止生成')
@@ -92,8 +122,9 @@ app.whenReady().then(async () => {
   assert.ok(await waitFor(async () => await run(`!document.querySelector('${col} .chat-stop')`), 3000), '停止后应恢复发送按钮')
   assert.equal(await run(`document.querySelectorAll('${col} .chat-caret').length`), 0, '停止后不应残留流式光标')
   await wait(1300)
+  const lastAfterStop = await run(`Array.from(document.querySelectorAll('${col} .chat-msg.assistant')).at(-1)?.innerText || ''`)
+  assert.ok(!lastAfterStop.includes('这条回复只存在于本机模拟通道'), '取消后不应继续追加最终片段')
   const textAfterStop = await run(`document.querySelector('${col}').innerText`)
-  assert.ok(!textAfterStop.includes('这条回复只存在于本机模拟通道'), '取消后不应继续追加最终片段')
   assert.ok(textAfterStop.includes('P1 流式与停止生成'), '用户消息应显示在气泡中')
   assert.equal(await run(`!!document.querySelector('${col} .chat-round-btn.chat-send')`), true)
 

@@ -31,7 +31,8 @@ export function attribution(message: Message, messages: Message[], sends: Send[]
     for (const user of messages) {
       if (user.role !== 'user') continue
       if ((item.executionId && item.executionId === user.executionId) ||
-          (item.sendId && item.sendId === user.sendId)) ids.add(user.messageId)
+          (item.sendId && item.sendId === user.sendId) ||
+          (item.turnId && item.turnId === user.messageId)) ids.add(user.messageId)
     }
     const parent: string | undefined = item.parentId
     if (parent && sends.some(s => s.messageId === parent)) ids.add(parent)
@@ -78,9 +79,12 @@ export class ChatSession {
     return { anchor: this.sync === 'full' ? undefined : this.messages.at(-1)?.messageId }
   }
 
-  observe(text: string, sendId: string = crypto.randomUUID()): Send {
+  observe(text: string, sendId: string = crypto.randomUUID(), attachments?: Send['attachments']): Send {
     if (this.sends.some(s => s.sendId === sendId)) throw new Error('DUPLICATE_SEND')
-    const send: Send = { ...this.binding, text, sendId, localId: 'local:' + sendId, phase: 'observed' }
+    const send: Send = {
+      ...this.binding, text, sendId, localId: 'local:' + sendId, phase: 'observed',
+      ...(attachments?.length ? { attachments: structuredClone(attachments) } : {})
+    }
     this.sends.push(send)
     return { ...send }
   }
@@ -89,8 +93,9 @@ export class ChatSession {
   retry(sendId: string): Send {
     const old = this.sends.find(s => s.sendId === sendId)
     if (!old || old.phase !== 'failed-before-submit' || !old.text) throw new Error('NOT_RETRYABLE')
+    const atts = old.attachments ? structuredClone(old.attachments) : undefined
     this.sends = this.sends.filter(s => s.sendId !== sendId)
-    return this.observe(old.text)
+    return this.observe(old.text, undefined, atts)
   }
 
   private interrupt() {

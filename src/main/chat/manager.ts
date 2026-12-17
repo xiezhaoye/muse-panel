@@ -3,7 +3,7 @@
 // 渲染层只通过受限 IPC 拿普通数据快照并提交文本。
 // 日志默认只记脱敏标识、耗时与事件类型，不记录正文或凭据。
 import type { Binding, ChatEvent, ChatTransport, HistoryQuery, Message, Payload, Send } from './model.ts'
-import type { ChatSnapshot, LightChatChannel } from '../../shared/chat.ts'
+import type { AttachmentInfo, ChatSnapshot, LightChatChannel, PendingAttachmentInfo, PendingAttachmentInput } from '../../shared/chat.ts'
 import { unavailableSnapshot } from '../../shared/chat.ts'
 import { batchSnapshots } from './batch.ts'
 import { ChatSession } from './session.ts'
@@ -44,6 +44,8 @@ interface Entry {
   /** 向上加载的更早消息（不参与实时合并） */
   older: Message[]
   hasMoreHistory: boolean
+  /** 待发送附件（内容只在主进程内存） */
+  attachments: Map<string, { info: PendingAttachmentInfo; input: PendingAttachmentInput }>
 }
 
 const MAX_OLDER = 300
@@ -115,7 +117,8 @@ export class ChatManager {
       batch: { push: () => {}, close: () => {} },
       disposed: false,
       older: [],
-      hasMoreHistory: true
+      hasMoreHistory: true,
+      attachments: new Map()
     }
     const batch: SnapshotBatch = batchSnapshots<ChatSnapshot>(
       (snap) => {
@@ -162,7 +165,8 @@ export class ChatManager {
       subtasks: view.subtasks,
       older,
       hasMoreHistory: entry.hasMoreHistory,
-      local: view.local,
+      local: view.local.map((x) => ({ ...x, ...(x.attachments ? { attachments: x.attachments.map((a) => ({ ...a })) } : {}) })),
+      pendingAttachments: [...entry.attachments.values()].map((a) => ({ ...a.info })),
       active: s.active.map((w) => ({ ...w })),
       sends: s.sends.map((x) => ({ ...x })),
       turns
@@ -346,6 +350,41 @@ export class ChatManager {
     })
   }
 
+  addAttachment(
+    accountId: string,
+    input: PendingAttachmentInput
+  ): Promise<{ ok: boolean; error?: string; snapshot: ChatSnapshot }> {
+    const entry = this.ensureEntry(accountId)
+    if (!entry) return Promise.resolve({ ok: false, error: '尚无可用轻量通信通道', snapshot: this.snapshot(accountId) })
+    return this.enqueue(entry, async () => {
+      const fail = (error: string) => ({ ok: false, error, snapshot: this.build(accountId, entry) })
+      if (entry.attachments.size >= 5) return fail('最多一次附加 5 个文件')
+      const name = String(input?.name ?? '').trim().slice(0, 200) || '附件'
+      const mime = String(input?.mime ?? '').trim().slice(0, 120) || 'application/octet-stream'
+      const size = Number(input?.size) || 0
+      const data = typeof input?.dataBase64 === 'string' ? input.dataBase64 : ''
+      if (!data) return fail('附件内容为空')
+      if (size > 8 * 1024 * 1024) return fail('轻量模式单个附件上限 8MB')
+      let total = size
+      for (const a of entry.attachments.values()) total += a.info.size
+      if (total > 20 * 1024 * 1024) return fail('轻量模式待发送附件总大小上限 20MB')
+      const id = crypto.randomUUID()
+      entry.attachments.set(id, { info: { id, name, mime, size }, input: { name, mime, size, dataBase64: data } })
+      this.publishNow(entry)
+      return { ok: true, snapshot: this.build(accountId, entry) }
+    })
+  }
+
+  removeAttachment(accountId: string, id: string): Promise<ChatSnapshot> {
+    const entry = this.entries.get(accountId)
+    if (!entry) return Promise.resolve(this.snapshot(accountId))
+    return this.enqueue(entry, async () => {
+      entry.attachments.delete(id)
+      this.publishNow(entry)
+      return this.build(accountId, entry)
+    })
+  }
+
   send(accountId: string, text: string, resendOf?: string): Promise<{ ok: boolean; error?: string; snapshot: ChatSnapshot }> {
     const entry = this.ensureEntry(accountId)
     if (!entry) return Promise.resolve({ ok: false, error: '尚无可用轻量通信通道', snapshot: this.snapshot(accountId) })
@@ -355,8 +394,18 @@ export class ChatManager {
       const s = entry.session
       if (!s) return fail(entry.error ?? '通道尚未就绪')
       const normalized = text.replace(/\r\n/g, '\n')
-      if (!normalized.trim()) return fail('消息不能为空')
+      const pending = [...entry.attachments.values()]
+      if (!normalized.trim() && pending.length === 0) return fail('消息不能为空')
       if (normalized.length > 8000) return fail('消息过长（上限 8000 字）')
+      const attachmentMeta = pending.map((a): AttachmentInfo => {
+        const m = a.info.mime.toLowerCase()
+        const kind: AttachmentInfo['kind'] = m.startsWith('image/') ? 'image' : m ? 'file' : 'unknown'
+        return { kind, title: a.info.name, ...(a.info.mime ? { mime: a.info.mime } : {}), ...(a.info.size ? { sizeBytes: a.info.size } : {}) }
+      })
+      if (resendOf) {
+        const old = s.sends.find((x) => x.sendId === resendOf)
+        if (old?.attachments?.length && pending.length === 0) return fail('原消息含附件，附件已失效；请重新添加附件后再发送')
+      }
       let send: Send
       try {
         if (resendOf) {
@@ -368,7 +417,7 @@ export class ChatManager {
           if (normalized !== old.text) return fail('重发内容需与原内容一致；要改内容请直接发送新消息')
           send = s.retry(resendOf)
         } else {
-          send = s.observe(normalized)
+          send = s.observe(normalized, undefined, attachmentMeta)
         }
       } catch (err) {
         return fail(errText(err))
@@ -376,8 +425,10 @@ export class ChatManager {
       this.publishNow(entry)
       const t0 = Date.now()
       try {
-        await entry.transport.send(s.binding, send)
+        await entry.transport.send(s.binding, send, pending.map((a) => a.input))
+        if (entry.attachments.size) entry.attachments.clear()
         this.log(accountId, 'send', Date.now() - t0)
+        this.publishNow(entry)
         this.maybePause(entry)
       } catch (err) {
         const cur = s.sends.find((x) => x.sendId === send.sendId)
@@ -529,6 +580,7 @@ export class ChatManager {
     const entry = this.entries.get(accountId)
     if (!entry) return
     entry.disposed = true
+    entry.attachments.clear()
     entry.stop?.()
     entry.stop = undefined
     entry.batch.close()
@@ -543,6 +595,7 @@ export class ChatManager {
     for (const id of removed) {
       const entry = this.entries.get(id)!
       entry.disposed = true
+      entry.attachments.clear()
       entry.stop?.()
       entry.stop = undefined
       entry.batch.close()
@@ -556,6 +609,7 @@ export class ChatManager {
   suspendAll(): void {
     for (const entry of this.entries.values()) {
       entry.visible = false
+      entry.attachments.clear()
       try {
         entry.transport.releaseAccount?.(entry.accountId)
       } catch {}
