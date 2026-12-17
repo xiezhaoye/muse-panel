@@ -22,6 +22,10 @@ export type GatewayFetch = (
 export interface GatewayOptions {
   fetchJson: GatewayFetch
   log?: (kind: string, extra?: Record<string, unknown>) => void
+  /** 允许在连接失败时请求唤醒云端 VM（默认 true）。只读检查应设为 false，避免产生副作用。 */
+  allowWake?: boolean
+  /** 覆盖连接重试间隔（测试/只读快速失败用；默认 [0,1500,3000,5000,8000]） */
+  connectDelaysMs?: number[]
 }
 
 export interface HttpRequestInit {
@@ -63,6 +67,7 @@ const DEFAULT_HEADERS = (hasBody: boolean): Array<[string, string]> => [
 ]
 
 export class GatewayClient {
+  wakeRequests = 0
   private ws: WebSocket | null = null
   private sendCipher: CipherState | null = null
   private recvCipher: CipherState | null = null
@@ -85,7 +90,8 @@ export class GatewayClient {
   }
 
   async connect(): Promise<void> {
-    const delays = [0, 1500, 3000, 5000, 8000]
+    const delays = this.opts.connectDelaysMs ?? [0, 1500, 3000, 5000, 8000]
+    const allowWake = this.opts.allowWake !== false
     let lastErr: unknown = null
     let wokeVmId: string | null = null
     for (let attempt = 0; attempt < delays.length; attempt++) {
@@ -120,13 +126,16 @@ export class GatewayClient {
         // RV challenge（confidential VM 回退恢复) 不重试
         if (msg.startsWith('GATEWAY_RV_CHALLENGE_UNSUPPORTED')) throw err
         // 首次失败后请求唤醒云端会话（冷启动可能需几十秒，后续重试等待）
-        if (wokeVmId === null) {
+        if (!allowWake) {
+          this.log('wake-disabled', { attempt })
+        } else if (wokeVmId === null) {
           try {
             const sessRes = await this.opts.fetchJson('/api/session?vm_state=live', { method: 'GET' })
             const sess = (sessRes.json ?? {}) as Record<string, unknown>
             const vmId = typeof sess.vm_id === 'string' ? sess.vm_id : ''
             if (vmId) {
               wokeVmId = vmId
+              this.wakeRequests++
               await this.opts.fetchJson('/api/hatch/vm/wake', {
                 method: 'POST',
                 body: { vm_id: vmId, retry_count: attempt, connect_attempt_id: crypto.randomUUID() }

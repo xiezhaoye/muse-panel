@@ -628,3 +628,22 @@ test('#7 后台完成后回收连接；重连历史失败清理旧连接；反�
   assert.equal(hub.activeSubscriptions(), 0)
   assert.equal(hub.activeClients(), 0)
 })
+
+test('只读模式 allowWake=false 连接失败不请求唤醒 VM', async () => {
+  const { GatewayClient } = await import('../src/main/chat/lightweight/gateway.ts')
+  const calls = []
+  const logs = []
+  const client = new GatewayClient({
+    allowWake: false,
+    connectDelaysMs: [0, 1, 1],
+    fetchJson: async (path) => {
+      calls.push(path)
+      return { status: 200, json: {} }
+    },
+    log: (kind) => logs.push(kind)
+  })
+  await assert.rejects(() => client.connect(), /GATEWAY_NO_VM|GATEWAY_UNREACHABLE/)
+  assert.ok(!calls.some((p) => p.includes('/api/hatch/vm/wake')), '只读模式不得调用唤醒接口')
+  assert.ok(logs.includes('wake-disabled'))
+  assert.equal(client.wakeRequests, 0)
+})

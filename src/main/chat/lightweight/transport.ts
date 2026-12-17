@@ -148,6 +148,10 @@ export interface LightweightChatTransportOptions {
   /** 测试可调短重连间隔（默认 2000/4000ms） */
   reconnectDelayMs?: number
   reconnectMaxDelayMs?: number
+  /** 只读检查应为 false：连接失败时不请求唤醒云端 VM（默认 true） */
+  allowWake?: boolean
+  /** 连接重试间隔（测试/只读快速失败用） */
+  connectDelaysMs?: number[]
   /** 测试可注入；默认使用账号的 persist:muse-<id> 登录分区 */
   fetchFactory?: (accountId: string) => GatewayFetch
   /** 测试可注入模拟网关；省略时使用真实 GatewayClient */
@@ -238,7 +242,7 @@ export class LightweightChatTransport implements ChatTransport {
     const fetchJson = this.fetchFor(accountId)
     const log = (kind: string, extra?: Record<string, unknown>): void => this.log(accountId, kind, extra)
     if (this.opts.createGateway) return this.opts.createGateway(accountId, { fetchJson, log })
-    return new GatewayClient({ fetchJson, log })
+    return new GatewayClient({ fetchJson, log, allowWake: this.opts.allowWake, connectDelaysMs: this.opts.connectDelaysMs })
   }
 
   async bind(accountId: string): Promise<Binding & { userId: string }> {
@@ -524,6 +528,7 @@ export class LightweightChatTransport implements ChatTransport {
         st.blockedReason = 'CONVERSATION_CHANGED'
         this.dropClient(st)
       }
+      this.log(st.accountId, 'subscribe-ack', { subscribed: payload.subscribed === true })
       return // subscribe ack
     }
     if (rec.type !== 'event') return
