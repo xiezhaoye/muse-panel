@@ -255,7 +255,7 @@ Muse Panel 现在**只有固定网关聊天模式**（内部/文档称轻量聊�
 1. **等用户反馈 M1 试用包复测结果**：`/Applications/Muse Panel 试用.app`（`1c2fbad`）上 yezhu/Allen/Bob 点「加载」是否可连上；若仍失败，继续排查 M1 对 `hatch.metaaivm.com` 的出口/代理/VM 唤醒（Panel 侧触发文案与重试已就绪）。
 2. **发布/正式 App 更新**：若用户确认可发布，再执行 tag `v0.4.0`、`node landing/release.mjs`（dmg/zip 上传 R2、GitHub Release、landing 更新）并更新 M4/M1 正式 App；否则保持暂缓。
 3. **Muse Bridge**：轻量网关改造已完成（`~/project/muse-bridge`，提交 `f65f04a`，文档已同步），下一步需用户授权后做真实多轮 3 轮/真实 taskId 验收；其余可选项见该仓 `待办.md`。
-4. **移动端改造**：待 Bridge 验收/用户明确需求后再启动。
+4. **移动端**：2026-12-18 用户决定**不采用原生轻量网关版本**，保持原 iOS 官方网页方案（WKWebView）；原生 Phase 1 已回滚（`9cceb37`），后续如再做移动端另行立项。
 5. Panel 侧如有反馈/验收问题再回改；如需 M4 真机测试，按 0.2 备份/恢复正式配置并只在 M4 执行。
 
 ---
