@@ -42,6 +42,8 @@ const ALLOWED_POPUP_HOSTS = /(^|\.)(muse\.ai|meta\.com|facebook\.com|metaaivm\.c
 let win: BrowserWindow | null = null
 // 轻量聊天（P0-B）：主进程会话管理器，渲染层只通过受限 IPC 交互
 let chat: ChatManager | null = null
+const loginWindows = new Map<string, BrowserWindow>()
+const loginPromises = new Map<string, Promise<void>>()
 
 function musePreloadPath(): string {
   return join(__dirname, '../preload/muse.js')
@@ -314,6 +316,61 @@ function registerIpc(): void {
     await session.fromPartition(`persist:muse-${id}`).clearStorageData()
     return true
   })
+  // 独立登录窗口：用该账号的 persist:muse-<id> 分区登录 Muse；不是网页聊天模式，关闭后由轻量通道接管
+  ipcMain.handle('account:openLogin', (e, rawId) => {
+    if (e.sender !== win?.webContents) throw new Error('FORBIDDEN')
+    const id = knownAccount(rawId)
+    const existing = loginWindows.get(id)
+    if (existing && !existing.isDestroyed()) {
+      existing.show()
+      existing.focus()
+      return loginPromises.get(id) ?? Promise.resolve()
+    }
+    const acc = getConfig().accounts[id]
+    const w = new BrowserWindow({
+      width: 1080,
+      height: 780,
+      minWidth: 720,
+      minHeight: 520,
+      title: `登录 ${acc?.name ?? id} - Muse Panel`,
+      parent: win ?? undefined,
+      webPreferences: {
+        partition: `persist:muse-${id}`,
+        sandbox: true,
+        contextIsolation: true,
+        nodeIntegration: false
+      }
+    })
+    w.webContents.setWindowOpenHandler(({ url }) => {
+      try {
+        const host = new URL(url).hostname
+        if (ALLOWED_POPUP_HOSTS.test(host)) {
+          return {
+            action: 'allow',
+            overrideBrowserWindowOptions: {
+              width: 720,
+              height: 760,
+              parent: w,
+              webPreferences: { partition: `persist:muse-${id}`, sandbox: true, contextIsolation: true, nodeIntegration: false }
+            }
+          }
+        }
+      } catch {}
+      shell.openExternal(url)
+      return { action: 'deny' }
+    })
+    loginWindows.set(id, w)
+    const promise = new Promise<void>((resolve) => {
+      w.on('closed', () => {
+        if (loginWindows.get(id) === w) loginWindows.delete(id)
+        loginPromises.delete(id)
+        resolve()
+      })
+    })
+    loginPromises.set(id, promise)
+    void w.loadURL(getConfig().homeUrl || 'https://muse.ai/')
+    return promise
+  })
   // 轻量聊天：只接受面板窗口、且账号必须存在于当前配置
   const chatApi = (e: Electron.IpcMainInvokeEvent): ChatManager => {
     if (!chat || e.sender !== win?.webContents) throw new Error('FORBIDDEN')
@@ -384,6 +441,7 @@ app.whenReady().then(() => {
 })
 
 app.on('before-quit', () => {
+  for (const w of loginWindows.values()) { if (!w.isDestroyed()) w.close() }
   chat?.dispose()
   flushConfig()
 })

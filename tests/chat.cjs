@@ -107,10 +107,21 @@ app.whenReady().then(async () => {
   assert.equal(await run("document.querySelector('.chat-col[data-account=\"a0\"] .chat-input').value"), '')
   assert.match(await chatText('a0'), /模拟演练回复/)
 
-  // 4) 列菜单已无「打开完整网页/轻量聊天」切换
-  const menuLabels = await columnMenu('a2', null)
+  // 4) 列菜单：已无网页/轻量切换与固定页面；有登录入口；菜单更宽更大气
+  const menuInfo = await run(`(() => {
+    const col = Array.from(document.querySelectorAll('.column')).find(c => c.querySelector('.title')?.textContent === 'a2')
+    col.querySelector('.gear').click()
+    return true
+  })()`)
+  void menuInfo
+  await wait(200)
+  const menuLabels = await run("Array.from(document.querySelectorAll('.column .menu .menu-item')).map(b => b.innerText)")
   assert.ok(!menuLabels.some((t) => t.includes('打开完整网页') || t.includes('轻量聊天')), '列菜单不应再有网页/轻量模式切换')
-  await run("document.querySelector('.gear').click()")
+  assert.ok(!menuLabels.some((t) => t.includes('固定页面') || t.includes('取消固定')), '固定页面已移除')
+  assert.ok(menuLabels.some((t) => t.includes('登录 Muse 账号')), '列菜单应提供登录窗口入口')
+  const menuWidth = await run("document.querySelector('.column .menu').getBoundingClientRect().width")
+  assert.ok(menuWidth >= 280, `单列菜单应加宽，实际 ${menuWidth}`)
+  await run("document.querySelector('.column .gear.on').click()")
   // 休眠 → 工作恢复；全程不产生网页
   await columnMenu('a3', '休眠')
   await wait(400)
@@ -127,6 +138,8 @@ app.whenReady().then(async () => {
     assert.ok(!settingLabels.some((t) => t.includes(removed)), `设置里应删除：${removed}`)
   }
   assert.ok(settingLabels.some((t) => t.includes('定时刷新额度')))
+  const settingsWidth = await run("document.querySelector('.set-window').getBoundingClientRect().width")
+  assert.ok(settingsWidth >= 820, `设置窗口应更宽，实际 ${settingsWidth}`)
   await run("document.querySelector('.set-close').click()")
 
   // 6) 分组右键不再有「本组切到轻量聊天/本组打开完整网页」
@@ -135,6 +148,16 @@ app.whenReady().then(async () => {
   const groupMenu = await run("Array.from(document.querySelectorAll('.ctxmenu .menu-item')).map(b => b.innerText)")
   assert.ok(!groupMenu.some((t) => t.includes('本组切到轻量聊天') || t.includes('本组打开完整网页')), '分组右键不应再有网页/轻量切换')
   await run("document.body.click()")
+
+  // 7) 新增账号：自动弹出独立登录窗口（不产生账号网页列），关闭后轻量列自动接线
+  await run("document.querySelector('.add-account').click()")
+  const loginWin = await waitFor(() => BrowserWindow.getAllWindows().find((w) => w !== win), 6000, '新增账号登录窗口')
+  assert.ok(loginWin, '应打开独立登录窗口')
+  assert.equal(webviewCount(), 0, '登录窗口不是列内账号网页 WebView')
+  loginWin.close()
+  await wait(600)
+  assert.equal(webviewCount(), 0)
+  assert.ok(await waitFor(async () => (await visibleChatCols()).length === 5, 6000, '新增账号轻量列'))
 
   assert.equal(webviewCount(), 0)
   console.log('PASS')

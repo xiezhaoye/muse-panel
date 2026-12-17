@@ -452,6 +452,13 @@ export function App(): React.JSX.Element {
     })
     pages.select(id)
     requestAnimationFrame(() => document.querySelector('.columns')?.scrollTo({ left: Number.MAX_SAFE_INTEGER }))
+    // 新账号：直接弹出独立登录窗口；登录后关闭窗口，轻量聊天列自动重新连接
+    void (async () => {
+      try {
+        await window.panel.openLogin(id)
+        await window.panel.chat.sync(id).catch(() => {})
+      } catch {}
+    })()
   }
 
   const deleteAccount = async (id: string): Promise<void> => {

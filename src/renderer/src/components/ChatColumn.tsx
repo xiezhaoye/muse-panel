@@ -448,6 +448,22 @@ export function ChatColumn({ account, visible, onSeen }: Props): React.JSX.Eleme
         <div className="chat-placeholder">
           <p>{snap.reason ?? '轻量聊天不可用'}</p>
           <div className="chat-placeholder-actions">
+            <button
+              className="set-btn primary"
+              onClick={() =>
+                void (async () => {
+                  setActionError(null)
+                  try {
+                    await window.panel.openLogin(account.id)
+                    await syncNow()
+                  } catch (e) {
+                    setActionError(String(e))
+                  }
+                })()
+              }
+            >
+              登录 Muse 账号
+            </button>
             <button className="set-btn" onClick={() => void syncNow()}>
               重试
             </button>

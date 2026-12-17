@@ -34,6 +34,7 @@ const api = {
   metrics: (): Promise<ProcMetric[]> => ipcRenderer.invoke('diag:metrics'),
   usageQueueState: (): Promise<Record<string, 'queued' | 'running' | 'idle'>> => ipcRenderer.invoke('usage:queueState'),
   clearAccountData: (id: string) => ipcRenderer.invoke('account:clearData', id),
+  openLogin: (id: string): Promise<void> => ipcRenderer.invoke('account:openLogin', id),
   confirm: (message: string) => ipcRenderer.invoke('dialog:confirm', message),
   notify: (title: string, body: string) => ipcRenderer.send('notify', title, body),
   setTrafficLights: (visible: boolean) => ipcRenderer.send('window:trafficLights', visible),

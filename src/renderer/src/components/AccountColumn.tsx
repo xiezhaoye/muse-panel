@@ -241,7 +241,7 @@ export function AccountColumn(p: Props): React.JSX.Element {
   const confirmSleep = async (): Promise<void> => {
     setMenuOpen(false)
     if (a.sleeping) return
-    if (await window.panel.confirm(`让「${a.name}」休眠？\n页面会被关闭以释放内存，切回「工作」时重新加载（不用重新登录）。`)) p.onChange((x) => (x.sleeping = true))
+    if (await window.panel.confirm(`让「${a.name}」休眠？\n会断开轻量聊天连接；切回「工作」时自动重连（不用重新登录）。`)) p.onChange((x) => (x.sleeping = true))
   }
 
 
@@ -324,14 +324,29 @@ export function AccountColumn(p: Props): React.JSX.Element {
             <button
               className="menu-item"
               onClick={() => {
-                if (p.mounted) registry.get(a.id)?.el.reload()
+                if (chatMode) void window.panel.chat.sync(a.id).catch(() => {})
+                else if (p.mounted) registry.get(a.id)?.el.reload()
                 else if (!a.sleeping) p.onActivate()
                 setMenuOpen(false)
               }}
             >
               <span className="mi-icon"><IconRefresh size={17} /></span>
               <span className="mi-main">刷新</span>
-              <span className="mi-note">重新加载这一列</span>
+              <span className="mi-note">{chatMode ? '重新连接并同步聊天' : '重新加载这一列'}</span>
+            </button>
+            <button
+              className="menu-item"
+              onClick={() => {
+                setMenuOpen(false)
+                void (async () => {
+                  await window.panel.openLogin(a.id).catch(() => {})
+                  await window.panel.chat.sync(a.id).catch(() => {})
+                })()
+              }}
+            >
+              <span className="mi-icon"><IconWork size={17} /></span>
+              <span className="mi-main">登录 Muse 账号</span>
+              <span className="mi-note">打开独立登录窗口</span>
             </button>
             <label className="menu-field" title="设置重置日期后将按日期时间倒推显示剩余时间；留空则沿用抓取到的日期">
               <span className="mi-icon"><IconClock size={17} /></span>
@@ -376,21 +391,12 @@ export function AccountColumn(p: Props): React.JSX.Element {
             >
               <span className="mi-icon"><IconWork size={17} /></span>
               <span className="mi-main">工作</span>
-              <span className="mi-note">开机正常使用</span>
+              <span className="mi-note">在线并收发消息</span>
             </button>
-            {!a.sleeping && (
-              <button className={`menu-item ${a.pinned ? 'checked' : ''}`} onClick={() => {
-                p.onChange(x => (x.pinned = !x.pinned))
-                setMenuOpen(false)
-              }}>
-                <span className="mi-main">{a.pinned ? '取消固定' : '固定页面'}</span>
-                <span className="mi-note">禁止自动回收</span>
-              </button>
-            )}
             <button className={`menu-item ${a.sleeping ? 'checked' : ''}`} onClick={() => void confirmSleep()}>
               <span className="mi-icon"><IconMoon size={17} /></span>
               <span className="mi-main">休眠</span>
-              <span className="mi-note">释放内存</span>
+              <span className="mi-note">断开连接，节省资源</span>
             </button>
             <button
               className="menu-item danger"
