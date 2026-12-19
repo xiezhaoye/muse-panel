@@ -32,6 +32,7 @@ import { createFileIdentityStore } from './chat/identityStore'
 import { RESOURCE_LIMITS, sanitizeFileName } from './chat/lightweight/media'
 import { effectiveViewMode } from '../shared/chat'
 import { checkForUpdates, initUpdater, installUpdate, pendingUpdateVersion } from './updater'
+import { startAuthKeepalive, stopAuthKeepalive } from './authKeepalive'
 import type { AppConfig, MetricsSnapshot, ProcMetric } from '../shared/types'
 import { usageScrapeScript, type UsageReadResult, type UsageStructured } from '../shared/usage-read'
 
@@ -716,6 +717,7 @@ function startApp(): void {
     buildMenu()
     registerIpc()
     createWindow(cfg)
+    startAuthKeepalive(() => getConfig())
     if (pendingSecondInstanceFocus) {
       pendingSecondInstanceFocus = false
       focusMainWindow()
@@ -742,6 +744,7 @@ function startApp(): void {
   })
 
   app.on('before-quit', () => {
+    stopAuthKeepalive()
     for (const w of loginWindows.values()) { if (!w.isDestroyed()) w.close() }
     chat?.dispose()
     flushConfig()
