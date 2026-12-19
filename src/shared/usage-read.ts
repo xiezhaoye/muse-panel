@@ -296,6 +296,59 @@ export function usageScrapeScript(rules: Rules['usage'], opts: UsageReadOptions 
   return `(${readUsageInPage.toString()})(${JSON.stringify(rules)}, ${JSON.stringify(merged)})`
 }
 
+/** 解析 Muse 设置「使用情况」的 Next.js Server Action 响应（text/x-component flight），提取额度结构 */
+export function parseUsageSubscriptionAction(text: string): { structured: UsageStructured; raw: string } | null {
+  if (!text) return null
+  for (const line of text.split('\n')) {
+    const sep = line.indexOf(':')
+    if (sep <= 0) continue
+    let obj: unknown
+    try {
+      obj = JSON.parse(line.slice(sep + 1))
+    } catch {
+      continue
+    }
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) continue
+    const sub = (obj as Record<string, unknown>).subscription
+    if (!sub || typeof sub !== 'object' || Array.isArray(sub)) continue
+    const s = sub as Record<string, unknown>
+    const usage = s.usage && typeof s.usage === 'object' && !Array.isArray(s.usage) ? (s.usage as Record<string, unknown>) : {}
+    const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined)
+    const clean = (v: unknown): string => (typeof v === 'string' ? v.replace(/\u00a0/g, ' ').trim() : '')
+    const pct = (t: string): number | undefined => {
+      const m = t.match(/已使用\s*(\d+(?:\.\d+)?)\s*%/)
+      return m ? Number(m[1]) : undefined
+    }
+    const usageRowValueLabel = clean(s.usageRowValueLabel)
+    const topupRowValueLabel = clean(s.topupRowValueLabel)
+    const statusSubtitle = clean(s.statusSubtitle)
+    const weeklyPercent = num(usage.percentUsed) ?? pct(usageRowValueLabel)
+    const extraPercent = pct(topupRowValueLabel)
+    const extraMatch = topupRowValueLabel.match(/剩余\s*([^）)]+)/)
+    const resetMatch = statusSubtitle.match(/重置时[间間][：:]\s*(.+)$/)
+    const structured: UsageStructured = {
+      ...(weeklyPercent != null ? { weeklyPercent } : {}),
+      ...(extraPercent != null ? { extraPercent } : {}),
+      ...(resetMatch ? { resetText: resetMatch[1].trim() } : {}),
+      ...(extraMatch ? { extraText: extraMatch[1].trim() } : {}),
+      ...(num(s.topupBalance) != null ? { extraBalance: num(s.topupBalance) } : {}),
+      ...(num(s.topupTotal) != null ? { extraTotal: num(s.topupTotal) } : {})
+    }
+    if (structured.weeklyPercent == null && structured.extraText == null && structured.resetText == null) continue
+    const raw = [
+      clean(s.usageRowLabel),
+      usageRowValueLabel,
+      statusSubtitle,
+      clean(s.topupRowLabel),
+      topupRowValueLabel
+    ]
+      .filter(Boolean)
+      .join(' · ')
+    return { structured, raw }
+  }
+  return null
+}
+
 /** 「使用情况」那段文字 → 结构化额度字段。进度条的 aria-valuenow 更准，优先用 */
 export function parseUsage(
   raw: string,

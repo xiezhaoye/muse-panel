@@ -1,19 +1,20 @@
-import { app, BrowserWindow } from 'electron'
+import { app, BrowserWindow, session } from 'electron'
 import { appendFileSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { getConfig, updateConfig } from './config'
 import { reconcileResetAnchor } from '../shared/types'
-import { parseUsage, usageScrapeScript, type UsageStructured } from '../shared/usage-read'
+import { parseUsage, parseUsageSubscriptionAction, usageScrapeScript, type UsageStructured } from '../shared/usage-read'
 import type { Usage } from '../shared/types'
 
 // 额度在 muse.ai 的 设置 → 使用情况 里，没有可直接调用的接口（数据走加密长连接）。
 //
-// 两条路读同一段逻辑（见 shared/usage-read.ts）：
+// 三条路读同一份「使用情况」：
 //   1. 账号页面已经在跑 → 渲染层让 preload 在常驻页面里读，零额外进程、亚秒级（不走这里）；
-//   2. 账号没加载/休眠中 → 这里开一个同 partition 的离屏窗口，读完立刻销毁（本文件负责）。
+//   2. 冷路径默认 → 直接 POST 站点的 Next.js Server Action（只读「使用情况/订阅」），~1KB 响应、
+//      不开窗口、几百毫秒（session.fetch 带分区 Cookie）；action id 变化导致失败时自动退回 3；
+//   3. 接口不可用时的兜底 → 开同 partition 离屏窗口打开设置页，读完立刻销毁，并顺带捕获新 action id。
 //
-// 冷路径的所有请求进同一个队列，同一时间只跑 1 个：一次约 7 秒（超时上限 20 秒）、内存峰值约 250MB，
-// 串行可以避免多个账号同时刷新时瞬间占用 1GB 内存、占满 CPU。
+// 冷路径的所有请求进同一个队列，同一时间只跑 1 个（接口路径毫秒级，兜底窗口约 7 秒/峰值约 250MB）。
 
 export type UsageJobState = 'queued' | 'running' | 'idle'
 export interface RefreshResult {
@@ -143,15 +144,55 @@ async function readOnce(accountId: string): Promise<RefreshResult> {
     await new Promise((res) => setTimeout(res, 2000))
     r = await readAttempt(accountId)
   }
-  const usage = saveUsage(accountId, r.raw, r.bars)
+  const usage = saveUsage(accountId, r.raw, r.bars, r.structured)
   const ms = Date.now() - t0
-  log({ account: getConfig().accounts[accountId]?.name, ok: !!r.raw, error: r.error ?? null, ms, via: 'offscreen' })
-  return { usage, error: r.raw ? null : friendly(r.error ?? '未知错误'), ms }
+  const ok = !!(r.raw || r.structured)
+  log({ account: getConfig().accounts[accountId]?.name, ok, error: ok ? null : (r.error ?? null), ms, via: r.via ?? 'offscreen' })
+  return { usage, error: ok ? null : friendly(r.error ?? '未知错误'), ms }
 }
 
-async function readAttempt(accountId: string): Promise<{ raw?: string; bars?: number[]; error?: string }> {
+// 站点「使用情况/订阅」的 Next.js Server Action id（随站点发布变化；兜底页面读取成功时会自动更新）
+let usageAction: { action: string; deployment?: string } = { action: '40b8543b16fd341fb0eabb78dda06647b09e0e8472' }
+
+async function readActionAttempt(accountId: string): Promise<{ raw?: string; structured?: UsageStructured; error?: string; via?: 'api' }> {
+  const ses = session.fromPartition(`persist:muse-${accountId}`)
+  try {
+    const res = await ses.fetch('https://muse.ai/', {
+      method: 'POST',
+      headers: {
+        'Next-Action': usageAction.action,
+        'Content-Type': 'text/plain;charset=UTF-8',
+        Accept: 'text/x-component',
+        Origin: 'https://muse.ai',
+        Referer: 'https://muse.ai/'
+      },
+      body: '[{"includeAgreement":true}]',
+      cache: 'no-store',
+      signal: AbortSignal.timeout(4000)
+    })
+    const text = await res.text()
+    if (res.status < 200 || res.status >= 300) return { error: `HTTP ${res.status}` }
+    const parsed = parseUsageSubscriptionAction(text)
+    if (!parsed) return { error: '响应解析失败' }
+    return { ...parsed, via: 'api' }
+  } catch (e) {
+    return { error: e instanceof Error ? e.message : String(e) }
+  }
+}
+
+async function readAttempt(accountId: string): Promise<{ raw?: string; bars?: number[]; structured?: UsageStructured; error?: string; via?: 'api' | 'offscreen' }> {
   const cfg = getConfig()
   if (!cfg.accounts[accountId]) return { error: '账号不存在' }
+  const viaApi = await readActionAttempt(accountId)
+  if (viaApi.structured || viaApi.raw) return viaApi
+  appendUsageLog({ account: cfg.accounts[accountId]?.name, via: 'api-failed', error: String(viaApi.error ?? '未知错误').slice(0, 160) })
+  return readPageAttempt(accountId, cfg)
+}
+
+async function readPageAttempt(
+  accountId: string,
+  cfg: ReturnType<typeof getConfig>
+): Promise<{ raw?: string; bars?: number[]; structured?: UsageStructured; error?: string; via?: 'offscreen' }> {
   // 离屏渲染 + 每秒 1 帧：页面照常渲染（设置弹窗需要渲染才会打开），但只在内存里画、不走 GPU 合成
   const w = new BrowserWindow({
     show: false,
@@ -165,21 +206,58 @@ async function readAttempt(accountId: string): Promise<{ raw?: string; bars?: nu
       spellcheck: false
     }
   })
+  // 兜底页面读取时顺带捕获站点当前的 Next-Action（若站点重新发布，下次即可回到轻量接口）
+  const ses = session.fromPartition(`persist:muse-${accountId}`)
+  const actionPending = new Map<number, boolean>()
+  const onReq = (details: Electron.OnBeforeRequestListenerDetails, cb: (r: Electron.BeforeRequestResponse) => void): void => {
+    try {
+      if (details.url === 'https://muse.ai/' && details.method === 'POST') {
+        const body = details.uploadData?.map((x) => (x.bytes ? Buffer.from(x.bytes).toString('utf8') : '')).join('') ?? ''
+        if (body.includes('includeAgreement')) actionPending.set(details.id, true)
+      }
+    } catch {}
+    cb({})
+  }
+  const onHdr = (details: Electron.OnBeforeSendHeadersListenerDetails, cb: (r: Electron.BeforeSendResponse) => void): void => {
+    try {
+      if (actionPending.delete(details.id)) {
+        let action = ''
+        let deployment = ''
+        for (const [k, v] of Object.entries(details.requestHeaders ?? {})) {
+          const lk = String(k).toLowerCase()
+          if (lk === 'next-action') action = String(v)
+          else if (lk === 'x-deployment-id') deployment = String(v)
+        }
+        if (action && action !== usageAction.action) {
+          usageAction = { action, ...(deployment ? { deployment } : {}) }
+          appendUsageLog({ via: 'action-updated', action: action.slice(0, 12), deployment })
+        }
+      }
+    } catch {}
+    cb({})
+  }
+  ses.webRequest.onBeforeRequest({ urls: ['https://muse.ai/*'] }, onReq)
+  ses.webRequest.onBeforeSendHeaders({ urls: ['https://muse.ai/*'] }, onHdr)
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
     w.webContents.setFrameRate(1)
     w.webContents.setAudioMuted(true)
     // 导航卡住也必须释放窗口，不能阻塞后续账号。
-    return await Promise.race([
+    const r = await Promise.race([
       w.loadURL(cfg.homeUrl).then(() => w.webContents.executeJavaScript(usageScrapeScript(cfg.rules.usage))),
       new Promise<{ error: string }>((res) => {
         timer = setTimeout(() => res({ error: '超时' }), 20000)
       })
     ])
+    return { ...r, via: 'offscreen' }
   } catch (e) {
-    return { error: String(e) }
+    return { error: String(e), via: 'offscreen' }
   } finally {
     clearTimeout(timer)
     if (!w.isDestroyed()) w.destroy()
+    try {
+      ses.webRequest.onBeforeRequest(null)
+      ses.webRequest.onBeforeSendHeaders(null)
+    } catch {}
   }
 }
