@@ -209,7 +209,7 @@ async function readPageAttempt(
   // 兜底页面读取时顺带捕获站点当前的 Next-Action（若站点重新发布，下次即可回到轻量接口）
   const ses = session.fromPartition(`persist:muse-${accountId}`)
   const actionPending = new Map<number, boolean>()
-  const onReq = (details: Electron.OnBeforeRequestListenerDetails, cb: (r: Electron.BeforeRequestResponse) => void): void => {
+  const onReq = (details: Electron.OnBeforeRequestListenerDetails, cb: (r: Electron.CallbackResponse) => void): void => {
     try {
       if (details.url === 'https://muse.ai/' && details.method === 'POST') {
         const body = details.uploadData?.map((x) => (x.bytes ? Buffer.from(x.bytes).toString('utf8') : '')).join('') ?? ''
