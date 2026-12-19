@@ -8,7 +8,7 @@
 // 注意：函数体里只用原生 API，不要用对象展开/外部工具函数 —— 它会被 toString() 序列化。
 // 必须跑在**页面主世界**：React 挂在 DOM 上的 __reactFiber$ 在隔离世界里看不到。
 
-import { compactTokenCount, type Rules, type Usage } from './types'
+import { compactTokenCount, type Rules, type Usage } from './types.ts'
 
 export interface UsageStructured {
   /** 每周额度已用 % */
