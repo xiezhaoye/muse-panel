@@ -69,6 +69,8 @@ interface Entry {
   sessions?: ChatSessionInfo[]
   /** 缺口/冲突后的自动核对进行中，避免重复排队 */
   autoSyncing?: boolean
+  /** 合并短时间内的重复 retry（登录成功回调与界面自动重连可能同时触发） */
+  retryInFlight?: Promise<ChatSnapshot>
 }
 
 const MAX_OLDER = 300
@@ -355,6 +357,16 @@ export class ChatManager {
     throw new Error('BIND_EPOCH_MISMATCH')
   }
 
+  /** 首次身份确认界面的 Muse 显示名异步补齐（不阻塞连接/历史） */
+  private async fillIdentityDisplayName(entry: Entry): Promise<void> {
+    try {
+      const name = await entry.transport.fetchDisplayName?.(entry.accountId)
+      if (!name || entry.disposed || !entry.identityPending || entry.identityPending.displayName) return
+      entry.identityPending = { ...entry.identityPending, displayName: name }
+      this.publishNow(entry)
+    } catch {}
+  }
+
   private attach(entry: Entry, session: ChatSession): void {
     entry.stop?.()
     entry.stop = entry.transport.subscribe(session.binding, (ev) => {
@@ -399,6 +411,9 @@ export class ChatManager {
         entry.binding = { ...session.binding }
         entry.error = null
         this.attach(entry, session)
+        // 连接一就绪就先推可用快照（界面立刻打开），历史同步随后补齐
+        this.publishNow(entry)
+        if (entry.identityStatus === 'pending' && !entry.identityPending?.displayName) void this.fillIdentityDisplayName(entry)
         await this.syncInternal(entry)
         return
       }
@@ -409,12 +424,18 @@ export class ChatManager {
         entry.binding = { ...session.binding }
         entry.error = null
         this.attach(entry, session)
+        this.publishNow(entry)
+        if (entry.identityStatus === 'pending' && !entry.identityPending?.displayName) void this.fillIdentityDisplayName(entry)
         await this.syncInternal(entry)
       }
     } catch (err) {
       const msg = errText(err)
       entry.stop?.()
-      if (
+      if (msg.startsWith('IDENTITY_UNAVAILABLE')) {
+        // 网络/网关超时：不当作身份变化，不清身份基线与会话缓存
+        entry.error = '无法核对登录身份（网络或网关暂不可用）：请点击「加载」重试。'
+        this.log(entry.accountId, 'identity-unavailable')
+      } else if (
         msg.startsWith('IDENTITY_MISMATCH') ||
         msg.startsWith('CONVERSATION_CHANGED') ||
         msg.startsWith('LOGIN_REQUIRED') ||
@@ -646,11 +667,12 @@ export class ChatManager {
     })
   }
 
-  /** 强制重新连接（重绑会话）：用于登录完成、连接失败后点击「加载」等场景 */
+  /** 强制重新连接（重绑会话）：用于登录完成、连接失败后点击「加载」等场景；并发调用合并 */
   retry(accountId: string): Promise<ChatSnapshot> {
     const entry = this.ensureEntry(accountId)
     if (!entry) return Promise.resolve(this.snapshot(accountId))
-    return this.enqueue(entry, async () => {
+    if (entry.retryInFlight) return entry.retryInFlight
+    const job = this.enqueue(entry, async () => {
       entry.stop?.()
       entry.stop = undefined
       entry.session = undefined
@@ -665,6 +687,12 @@ export class ChatManager {
       this.publishNow(entry)
       return this.build(accountId, entry)
     })
+    entry.retryInFlight = job
+    const clear = (): void => {
+      if (entry.retryInFlight === job) entry.retryInFlight = undefined
+    }
+    job.then(clear, clear)
+    return job
   }
 
   sync(accountId: string): Promise<ChatSnapshot> {
@@ -961,15 +989,22 @@ export class ChatManager {
 
   remove(accountId: string): void {
     const entry = this.entries.get(accountId)
-    if (!entry) return
+    // 删除账号：清理已确认身份基线与通道状态（仅账号被删除时；切到 Web/休眠用 setVisible(false) 保留）
+    this.opts.identityStore?.clear(accountId)
+    if (!entry) {
+      try {
+        this.transportInstance?.transport.removeAccount?.(accountId)
+      } catch {}
+      return
+    }
     entry.disposed = true
+    entry.retryInFlight = undefined
     entry.attachments.clear()
     entry.stop?.()
     entry.stop = undefined
     entry.batch.close()
     this.entries.delete(accountId)
     entry.transport.removeAccount?.(accountId)
-    this.opts.identityStore?.clear(accountId)
     this.log(accountId, 'remove')
     this.opts.onSnapshot(accountId, this.build(accountId, undefined))
   }

@@ -1125,6 +1125,9 @@ test('首次身份绑定确认：未确认前禁止发送，确认后写入基�
   await waitFor(() => manager.snapshot('bob').available && manager.snapshot('bob').connection === 'online')
   let snap = manager.snapshot('bob')
   assert.equal(snap.identityStatus, 'pending')
+  // 显示名异步补齐，不阻塞连接与历史
+  await waitFor(() => manager.snapshot('bob').identityPending?.displayName === 'Bob 显示名')
+  snap = manager.snapshot('bob')
   assert.deepEqual(snap.identityPending, { userId: 'owner-bob', conversationId: 'main', displayName: 'Bob 显示名' })
   assert.equal(identityStore.get('bob'), null)
   const denied = await manager.send('bob', '确认前发送')
@@ -1188,6 +1191,43 @@ test('身份变化与已确认基线不一致：阻塞、隔离旧数据，确�
   const after = manager.snapshot('bob')
   assert.ok(!after.messages.some((m) => m.messageId === 'old-u1'), '旧身份消息不应出现在新会话')
   assert.equal(identityStore.get('bob')?.userId, 'owner-other')
+  manager.dispose()
+  transport.dispose()
+})
+
+test('切到 Web/休眠只暂停：保留身份基线与缓存，重新可见无需重新确认身份', async () => {
+  const hub = new MockGatewayHub()
+  hub.setIdentity('bob', { userId: 'owner-bob', conversationId: 'main' })
+  hub.setHistory('bob', [historyEvent('message.user', 'u-keep', '缓存消息', 1)])
+  const identityStore = createMemoryIdentityStore({ bob: { userId: 'owner-bob', conversationId: 'main' } })
+  const transport = new LightweightChatTransport({
+    identityProvider: (id) => hub.identity(id),
+    createGateway: (id) => hub.createClient(id),
+    reconnectDelayMs: 12,
+    reconnectMaxDelayMs: 18,
+    log: () => {}
+  })
+  const manager = new ChatManager({
+    channel: () => 'lightweight',
+    createTransport: () => transport,
+    onSnapshot: () => {},
+    identityStore,
+    requireIdentityConfirm: true
+  })
+  await manager.setVisible('bob', true)
+  await waitFor(() => manager.snapshot('bob').available && manager.snapshot('bob').messages.length === 1)
+  assert.equal(manager.snapshot('bob').identityStatus, 'confirmed')
+  // 暂停（切 Web / 休眠）不清身份基线、不丢缓存快照
+  const paused = await manager.setVisible('bob', false)
+  await wait(20)
+  assert.equal(paused.available, true, '暂停保留缓存会话供恢复显示')
+  assert.equal(identityStore.get('bob')?.userId, 'owner-bob', '暂停不得清除已确认身份基线')
+  // 只有 remove（删除账号）才清身份基线
+  const resumed = await manager.setVisible('bob', true)
+  await waitFor(() => manager.snapshot('bob').connection === 'online' && manager.snapshot('bob').messages.length === 1)
+  assert.equal(resumed.identityStatus, 'confirmed', '恢复后仍为已确认身份，不应重新提示首次确认')
+  manager.remove('bob')
+  assert.equal(identityStore.get('bob'), null, '删除账号才清除身份基线')
   manager.dispose()
   transport.dispose()
 })

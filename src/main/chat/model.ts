@@ -51,6 +51,8 @@ export interface ChatTransport {
     resourceId: string,
     opts?: { maxBytes?: number }
   ): Promise<{ bytes: Uint8Array; mime: string; name: string; size: number }>
+  /** 可选：读取账号在 Muse 设置里的显示名（仅首次身份确认界面展示；不阻塞连接） */
+  fetchDisplayName?(accountId: string): Promise<string | undefined>
   /** 可选：删除某账号的通道状态（如账号被删除时） */
   removeAccount?(accountId: string): void
   /** 可选：释放某账号的连接/订阅但保留未确认发送的最小核对记录（窗口关闭等场景） */

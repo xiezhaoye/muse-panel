@@ -283,12 +283,19 @@ export class LightweightChatTransport implements ChatTransport {
       return { userId, conversationId: str(id.conversationId) ?? 'main' }
     }
     const fetchJson = this.fetchFor(accountId)
-    let res: { status: number; json: unknown }
-    try {
-      res = await fetchJson('/api/auth/check', { method: 'POST' })
-    } catch (e) {
-      throw new Error(`IDENTITY_UNAVAILABLE:${e instanceof Error ? e.message : String(e)}`)
+    let res: { status: number; json: unknown } | null = null
+    let lastErr: unknown = null
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        res = await fetchJson('/api/auth/check', { method: 'POST' })
+        lastErr = null
+        break
+      } catch (e) {
+        lastErr = e
+        if (attempt === 0) await new Promise((r) => setTimeout(r, 250))
+      }
     }
+    if (!res) throw new Error(`IDENTITY_UNAVAILABLE:${lastErr instanceof Error ? lastErr.message : String(lastErr)}`)
     if (res.status === 401 || res.status === 403) throw new Error('LOGIN_REQUIRED')
     if (res.status < 200 || res.status >= 300) throw new Error(`IDENTITY_HTTP_${res.status}`)
     const j = obj(res.json) ?? {}
@@ -304,7 +311,9 @@ export class LightweightChatTransport implements ChatTransport {
       id = await this.identityFor(st.accountId)
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e)
-      return { ok: false, code: msg === 'LOGIN_REQUIRED' ? 'LOGIN_REQUIRED' : 'IDENTITY_UNKNOWN' }
+      if (msg === 'LOGIN_REQUIRED') return { ok: false, code: 'LOGIN_REQUIRED' }
+      if (msg.startsWith('IDENTITY_UNAVAILABLE')) return { ok: false, code: 'IDENTITY_UNAVAILABLE' }
+      return { ok: false, code: 'IDENTITY_UNKNOWN' }
     }
     if (id.userId !== st.binding.userId) return { ok: false, code: 'IDENTITY_MISMATCH' }
     // 旁聊会话 id 来自 sessions.list，与 /api/auth/check 的默认主会话不同，不能拿默认主会话直接比较
@@ -410,19 +419,23 @@ export class LightweightChatTransport implements ChatTransport {
       this.closeAccount(accountId, state)
       throw err
     }
-    // 读取账号在 Muse 的设置名称（/identity），仅用于首次身份确认界面展示；失败不影响连接
-    let displayName: string | undefined
+    state.binding = binding
+    return { ...binding, userId: identity.userId }
+  }
+
+  /** 账号在 Muse 设置里的显示名（仅首次身份确认 UI 用；异步按需读取，不阻塞连接/历史） */
+  async fetchDisplayName(accountId: string): Promise<string | undefined> {
+    const client = this.states.get(accountId)?.client
+    if (!client) return undefined
     try {
-      const res = await state.client!.http({ verb: 'GET', path: '/identity', timeoutMs: 8000 })
-      if (res.status >= 200 && res.status < 300) {
-        const body = parseJson(res.text)
-        const result = obj(body?.result) ?? obj(body) ?? {}
-        displayName = str(result.name) ?? str(result.display_name) ?? str(result.username)
-      }
-    } catch {}
-    const finalBinding: Binding = { ...binding, ...(displayName ? { displayName } : {}) }
-    state.binding = finalBinding
-    return { ...finalBinding, userId: identity.userId }
+      const res = await client.http({ verb: 'GET', path: '/identity', timeoutMs: 3000 })
+      if (res.status < 200 || res.status >= 300) return undefined
+      const body = parseJson(res.text)
+      const result = obj(body?.result) ?? obj(body) ?? {}
+      return str(result.name) ?? str(result.display_name) ?? str(result.username)
+    } catch {
+      return undefined
+    }
   }
 
   private channel(b: Binding): State {
@@ -609,6 +622,15 @@ export class LightweightChatTransport implements ChatTransport {
       const checked = await this.checkIdentity(st)
       if (st.disposed || st.listeners.size === 0) return
       if (!checked.ok) {
+        if (checked.code === 'IDENTITY_UNAVAILABLE') {
+          // 网络/网关暂时不可用：不当作身份失效，退避后重试
+          this.log(st.accountId, 'identity-check-unavailable')
+          if (!st.disposed && st.listeners.size > 0 && !st.blockedReason) {
+            if (st.reconnectTimer) clearTimeout(st.reconnectTimer)
+            st.reconnectTimer = setTimeout(() => void this.reconnect(st), this.opts.reconnectMaxDelayMs ?? 4000)
+          }
+          return
+        }
         st.blockedReason = checked.code
         this.emit(st, { event: 'connection.changed', state: checked.code === 'LOGIN_REQUIRED' ? 'login-required' : 'unknown' })
         this.emit(st, { event: 'stream.interrupted', code: checked.code })

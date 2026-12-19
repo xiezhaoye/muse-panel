@@ -21,8 +21,7 @@ const ATTACH_LABEL: Record<AttachmentInfo['kind'], string> = {
   unknown: '附件'
 }
 
-const isLoginRequiredReason = (reason?: string): boolean =>
-  !!reason && /LOGIN_REQUIRED|登录已失效|IDENTITY_UNKNOWN|无法核对当前登录身份/.test(reason)
+const isLoginRequiredReason = (reason?: string): boolean => !!reason && /LOGIN_REQUIRED|登录已失效/.test(reason)
 
 const formatSize = (n?: number): string => {
   if (!n || n <= 0) return ''
@@ -621,7 +620,7 @@ export function ChatColumn({ account, visible }: Props): React.JSX.Element {
   const [follow, setFollow] = useState(true)
   const [olderVisibleCount, setOlderVisibleCount] = useState(40)
   const [sentFlash, setSentFlash] = useState<string | null>(null)
-  const [loginPhase, setLoginPhase] = useState<'idle' | 'detecting' | 'opening'>('idle')
+  const [loginPhase, setLoginPhase] = useState<'idle' | 'detecting' | 'opening' | 'connecting'>('idle')
   const [reconnecting, setReconnecting] = useState(false)
   const [confirmingIdentity, setConfirmingIdentity] = useState(false)
   const [connectSlow, setConnectSlow] = useState(false)
@@ -888,6 +887,7 @@ export function ChatColumn({ account, visible }: Props): React.JSX.Element {
       try {
         await window.panel.openLogin(account.id)
         if (!alive) return
+        setLoginPhase('connecting')
         const s = await window.panel.chat.retry(account.id)
         if (alive) setSnap(s)
       } catch {}
@@ -1318,6 +1318,7 @@ export function ChatColumn({ account, visible }: Props): React.JSX.Element {
                     setLoginPhase('opening')
                     try {
                       await window.panel.openLogin(account.id)
+                      setLoginPhase('connecting')
                       const s = await window.panel.chat.retry(account.id)
                       setSnap(s)
                     } catch (e) {
@@ -1336,7 +1337,13 @@ export function ChatColumn({ account, visible }: Props): React.JSX.Element {
           <div className="chat-placeholder chat-detect">
             <div className="chat-typing">
               <TypingDots />
-              <span>{loginPhase === 'opening' ? '未登录，正在打开登录页…' : '正在检测登录状态…'}</span>
+              <span>
+                {loginPhase === 'opening'
+                  ? '未登录，正在打开登录页…'
+                  : loginPhase === 'connecting'
+                    ? '登录成功，正在连接…'
+                    : '正在检测登录状态…'}
+              </span>
             </div>
           </div>
         )

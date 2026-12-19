@@ -452,7 +452,7 @@ export function App(): React.JSX.Element {
     void (async () => {
       try {
         await window.panel.openLogin(id)
-        await window.panel.chat.sync(id).catch(() => {})
+        await window.panel.chat.retry(id).catch(() => {})
       } catch {}
     })()
   }

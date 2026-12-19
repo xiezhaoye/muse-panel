@@ -426,7 +426,7 @@ export function AccountColumn(p: Props): React.JSX.Element {
                   setMenuOpen(false)
                   void (async () => {
                     await window.panel.openLogin(a.id).catch(() => {})
-                    await window.panel.chat.sync(a.id).catch(() => {})
+                    await window.panel.chat.retry(a.id).catch(() => {})
                   })()
                 }}
               >

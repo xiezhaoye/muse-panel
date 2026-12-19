@@ -420,9 +420,9 @@ function registerIpc(): void {
         stopAuthWatch()
         setTimeout(() => {
           if (!w.isDestroyed()) w.close()
-        }, 700)
+        }, 300)
       })
-    }, 1000)
+    }, 500)
     const promise = new Promise<void>((resolve) => {
       w.on('closed', () => {
         stopAuthWatch()
@@ -724,10 +724,12 @@ function startApp(): void {
 
     onConfigChange((c) => {
       send('config:changed', c)
-      // 清理已删除账号、切回网页或关闭轻量功能的会话与订阅
-      chat?.prune(
-        new Set(Object.keys(c.accounts).filter((id) => effectiveViewMode(c.accounts[id], c.rules.lightChat) === 'chat'))
-      )
+      // 只清理已删除账号；切到 Web / 休眠只释放连接并保留已确认身份与会话缓存（切回轻量无需重新确认身份）
+      const ids = Object.keys(c.accounts)
+      chat?.prune(new Set(ids))
+      for (const id of ids) {
+        if (effectiveViewMode(c.accounts[id], c.rules.lightChat) !== 'chat') void chat?.setVisible(id, false)
+      }
     })
     // 冷路径的串行队列状态（排队中 / 读取中）推给界面
     initUsageQueue((id, state) => send('usage:state', id, state))
