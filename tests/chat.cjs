@@ -30,6 +30,10 @@ writeFileSync(join(path, 'config.json'), JSON.stringify({
     perf: { memoryMode: 2, warmPoolSize: -1 }
   }
 }))
+const cfgPath = join(path, 'config.json')
+const cfg = JSON.parse(require('node:fs').readFileSync(cfgPath, 'utf8'))
+cfg.accounts.a2.usage = { weeklyPercent: 0, resetText: '12月24日', extraText: '270 亿个词元', updatedAt: Date.now() }
+writeFileSync(cfgPath, JSON.stringify(cfg))
 
 app.on('session-created', (ses) => {
   ses.protocol.handle('https', () => new Response('<meta charset="utf-8">', { headers: { 'Content-Type': 'text/html' } }))
@@ -116,14 +120,71 @@ app.whenReady().then(async () => {
   void menuInfo
   await wait(200)
   const menuLabels = await run("Array.from(document.querySelectorAll('.column .menu .menu-item')).map(b => b.innerText)")
-  assert.ok(!menuLabels.some((t) => t.includes('打开完整网页') || t.includes('轻量聊天')), '列菜单不应再有网页/轻量模式切换')
+  assert.ok(menuLabels.some((t) => t.includes('轻量聊天')), '列菜单应有轻量聊天选项')
+  assert.ok(menuLabels.some((t) => t.includes('Web 网页')), '列菜单应有 Web 网页选项')
+  assert.ok(menuLabels.some((t) => t.includes('改名')), '列菜单应有改名入口')
+  assert.ok(!menuLabels.some((t) => t.includes('打开完整网页')), '列菜单不应再有旧「打开完整网页」入口')
   assert.ok(!menuLabels.some((t) => t.includes('固定页面') || t.includes('取消固定')), '固定页面已移除')
   assert.ok(!menuLabels.some((t) => t.includes('登录 Muse 账号')), '已登录账号菜单不再显示登录入口')
+  const checked = await run("Array.from(document.querySelectorAll('.column .menu .menu-item.checked')).map(b => b.innerText)")
+  assert.ok(checked.some((t) => t.includes('轻量聊天')), '默认应勾选轻量聊天')
+  assert.equal(await run("!!document.querySelector('.column .icon.edit')"), false, '列头不再显示铅笔按钮')
+  assert.equal(await run("!!document.querySelector('.tab-unread')"), false, '不再显示未读徽标')
+  assert.equal(await run("!!document.querySelector('.chat-session-unread')"), false, '会话列表不再有未读徽标')
+  assert.equal(await run("!!document.querySelector('.titlebox .extra')"), false, '标题行不再放永久 Token 胶囊')
   assert.equal(await run("!!document.querySelector('.column .menu input[type=date]')"), false, '重置日期应为显示栏而非输入框')
   assert.equal(await run("!!document.querySelector('.column .menu .menu-value')"), true, '重置日期显示栏存在')
   const menuWidth = await run("document.querySelector('.column .menu').getBoundingClientRect().width")
   assert.ok(menuWidth >= 280, `单列菜单应加宽，实际 ${menuWidth}`)
   await run("document.querySelector('.column .gear.on').click()")
+
+  // 4a) 额度行：每周额度｜重置日期 [刷新] …… 最右 永久Token
+  const a2Col = `Array.from(document.querySelectorAll('.column')).find(c => c.querySelector('.title')?.textContent === 'a2')`
+  const weeklyLine = await run(`(${a2Col})?.querySelector('.weekly-line')?.innerText || ''`)
+  assert.ok(weeklyLine.includes('每周额度：0%已用'), `额度行应显示每周额度，实际：${weeklyLine}`)
+  assert.ok(weeklyLine.includes('｜'), '每周额度与重置之间有分隔符')
+  assert.ok(weeklyLine.includes('12月24日') && weeklyLine.includes('重置'), '额度行应显示重置日期')
+  assert.ok(weeklyLine.includes('270亿永久Token'), '最右应显示永久 Token')
+  const order = await run(`(() => {
+    const line = (${a2Col})?.querySelector('.weekly-line')
+    if (!line) return null
+    const kids = Array.from(line.children)
+    return { refresh: kids.findIndex(k => k.classList.contains('urefresh')), extra: kids.findIndex(k => k.classList.contains('weekly-extra')), reset: kids.findIndex(k => k.classList.contains('reset')) }
+  })()`)
+  assert.ok(order && order.reset >= 0 && order.refresh === order.reset + 1 && order.extra > order.refresh, '顺序应为 重置 → 刷新 → 永久Token')
+
+  // 4b) 改名：菜单「改名」→ 浮层输入 → 确定；双击改名保留
+  await run(`(() => { const col = ${a2Col}; col.querySelector('.gear').click(); return true })()`)
+  await wait(150)
+  await run(`Array.from(document.querySelectorAll('.column .menu .menu-item')).find(b => b.innerText.includes('改名')).click()`)
+  assert.ok(await waitFor(async () => await run("!!document.querySelector('.rename-popover')"), 2000, '改名浮层'))
+  await run(`(() => {
+    const el = document.querySelector('.rename-input')
+    const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set
+    set.call(el, '二号机')
+    el.dispatchEvent(new Event('input', { bubbles: true }))
+    return true
+  })()`)
+  await wait(80)
+  await run("document.querySelector('.rename-btn.primary').click()")
+  assert.ok(await waitFor(async () => await run("Array.from(document.querySelectorAll('.column .title')).some(t => t.textContent === '二号机')"), 2000, '菜单改名生效'))
+  assert.equal(await run("!!document.querySelector('.rename-popover')"), false, '保存后浮层关闭')
+
+  // 4c) 单列切到 Web 网页：同一列内嵌 webview（不弹新窗）；再切回轻量聊天
+  const colByName = (name) => `Array.from(document.querySelectorAll('.column')).find(c => c.querySelector('.title')?.textContent === ${JSON.stringify(name)})`
+  await run(`(() => { const col = ${colByName('二号机')}; col.querySelector('.gear').click(); return true })()`)
+  await wait(150)
+  await run(`Array.from(document.querySelectorAll('.column .menu .menu-item')).find(b => b.innerText.includes('Web 网页')).click()`)
+  assert.ok(await waitFor(async () => (await webviewCount()) === 1, 8000, '切到 Web 后创建列内 webview'), '切到 Web 网页应在列内创建 webview')
+  assert.equal(BrowserWindow.getAllWindows().length, 1, '切 Web 不应弹出新窗口')
+  assert.equal(await run("!!document.querySelector('.column webview')"), true, 'webview 位于列内')
+  await run(`(() => { const col = ${colByName('二号机')}; col.querySelector('.gear').click(); return true })()`)
+  await wait(150)
+  const webChecked = await run("Array.from(document.querySelectorAll('.column .menu .menu-item.checked')).map(b => b.innerText)")
+  assert.ok(webChecked.some((t) => t.includes('Web 网页')), 'Web 模式下应勾选 Web 网页')
+  await run(`Array.from(document.querySelectorAll('.column .menu .menu-item')).find(b => b.innerText.includes('轻量聊天')).click()`)
+  assert.ok(await waitFor(async () => (await webviewCount()) === 0, 6000, '切回轻量后卸载 webview'), '切回轻量应卸载 webview')
+  assert.ok(await waitFor(async () => (await visibleChatCols()).includes('a2'), 8000, '切回轻量后恢复聊天列'), '切回轻量应恢复聊天列')
   // 休眠 → 工作恢复；全程不产生网页
   await columnMenu('a3', '休眠')
   await wait(400)

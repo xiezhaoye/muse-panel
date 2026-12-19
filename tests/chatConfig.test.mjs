@@ -62,19 +62,20 @@ test('旧配置升级：原有字段、账号顺序、分组、固定、休眠�
   assert.equal(c.rules.perf.memoryMode, 2)
   assert.equal(c.rules.perf.warmPoolSize, 3)
   assert.equal(c.rules.perf.pauseLoopingVideos, false)
-  // 固定轻量聊天：旧配置全部迁移为 chat，轻量通道默认真实轻量
+  // 展示方式：缺省/非法回退 chat，显式 web 保留
   assert.equal(a1.viewMode, 'chat')
   assert.equal(c.accounts.a2.viewMode, 'chat')
-  assert.equal(c.accounts.a3.viewMode, 'chat', '非法 viewMode 统一迁移为 chat')
+  assert.equal(c.accounts.a3.viewMode, 'chat', '非法 viewMode 统一回退 chat')
   assert.deepEqual(c.rules.lightChat, DEFAULT_LIGHT_CHAT)
   assert.equal(c.rules.lightChat.channel, 'lightweight')
   assert.equal(c.rules.lightChat.enabled, true)
 })
 
-test('固定轻量聊天模式：默认 chat；旧配置关闭轻量也迁移为启用，休眠仍不连接', () => {
+test('展示方式：默认 chat、显式 web 生效、休眠仍不连接', () => {
   assert.equal(effectiveViewMode({ viewMode: 'chat' }, { enabled: true }), 'chat')
-  assert.equal(effectiveViewMode({ viewMode: 'chat' }, { enabled: false }), 'chat', '网页聊天模式已移除')
-  assert.equal(effectiveViewMode({}, { enabled: true }), 'chat', '缺省 viewMode 也是轻量聊天')
+  assert.equal(effectiveViewMode({ viewMode: 'web' }, { enabled: true }), 'web', '每列可切到 Web 网页')
+  assert.equal(effectiveViewMode({}, { enabled: true }), 'chat', '缺省 viewMode 是轻量聊天')
+  assert.equal(effectiveViewMode({ viewMode: 'web', sleeping: true }, { enabled: true }), 'web', '休眠账号不连接')
   assert.equal(effectiveViewMode({ viewMode: 'chat', sleeping: true }, { enabled: true }), 'web', '休眠账号不连接')
 
   const off = normalizeConfig({ ...structuredClone(legacy), rules: { ...legacy.rules, lightChat: { enabled: false } } })
@@ -86,13 +87,13 @@ test('固定轻量聊天模式：默认 chat；旧配置关闭轻量也迁移为
   assert.deepEqual(Object.keys(off.accounts), ['a1', 'a2', 'a3'])
 })
 
-test('重新归一化后所有账号仍为 chat，固定标记保留', () => {
+test('重新归一化后 Web 账号保持 web，固定标记保留', () => {
   const raw = structuredClone(legacy)
   raw.accounts.a2.viewMode = 'web'
   const c = normalizeConfig(raw)
-  assert.equal(c.accounts.a2.viewMode, 'chat')
+  assert.equal(c.accounts.a2.viewMode, 'web')
   const again = normalizeConfig(structuredClone(c))
-  assert.equal(again.accounts.a2.viewMode, 'chat')
+  assert.equal(again.accounts.a2.viewMode, 'web')
   assert.equal(again.accounts.a2.pinned, true)
 })
 

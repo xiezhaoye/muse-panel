@@ -95,10 +95,6 @@ export function App(): React.JSX.Element {
   const subscribeChatSummary = useCallback((cb: () => void) => chatStore.subscribeSummary(cb), [])
   const getChatSummary = useCallback(() => chatStore.getSummarySnapshot(), [])
   const chatSummary = useSyncExternalStore(subscribeChatSummary, getChatSummary, () => ({} as Record<string, AccountChatSummary>))
-  const [chatSeen, setChatSeen] = useState<Record<string, string>>({})
-  const markChatSeen = useCallback((id: string, messageId: string) => {
-    setChatSeen((s) => (s[id] === messageId ? s : { ...s, [id]: messageId }))
-  }, [])
   // ---------- 初始化 ----------
   useEffect(() => {
     void (async () => {
@@ -353,30 +349,21 @@ export function App(): React.JSX.Element {
     return m
   }, [statuses, tabOf, mounted])
 
-  // 分组提醒：等待审批 / 未读新消息 / 进行中（只读摘要，不读取正文到通知）
+  // 分组提醒：等待审批 / 进行中（只读摘要，不读取正文到通知；不统计未读）
   const chatAlerts = useMemo(() => {
-    const m: Record<string, { approval: number; unread: number; busy: number }> = {}
+    const m: Record<string, { approval: number; busy: number }> = {}
     if (!cfg) return m
     for (const [id, summary] of Object.entries(chatSummary)) {
       const acc = cfg.accounts[id]
       const tabId = tabOf[id]
       if (!acc || !tabId || !summary.available) continue
       if (effectiveViewMode(acc, cfg.rules.lightChat) !== 'chat') continue
-      const a = (m[tabId] ??= { approval: 0, unread: 0, busy: 0 })
+      const a = (m[tabId] ??= { approval: 0, busy: 0 })
       if (summary.approval) a.approval++
       if (summary.busy) a.busy++
-      if (typeof summary.serverUnread === 'number' && summary.serverUnread > 0) {
-        a.unread += summary.serverUnread
-      } else {
-        const seen = chatSeen[id]
-        if (seen) {
-          const idx = summary.messages.findIndex((x) => x.messageId === seen)
-          if (idx >= 0) a.unread += summary.messages.slice(idx + 1).filter((x) => x.role === 'assistant').length
-        }
-      }
     }
     return m
-  }, [chatSummary, chatSeen, cfg, tabOf])
+  }, [chatSummary, cfg, tabOf])
 
   // 审批后台通知：只在应用不聚焦时提示，按账号+工作项去重；不展示聊天正文
   const approvalNotifiedRef = useRef<Set<string>>(new Set())
@@ -664,7 +651,6 @@ export function App(): React.JSX.Element {
                   usageState={usageState[a.id]}
                   usageFlash={usageFlash[a.id] ?? null}
                   onRefreshUsage={() => void refreshUsage(a.id)}
-                  onChatSeen={markChatSeen}
                   chatConnection={(chatSummary[a.id]?.connection ?? null) as import('../../shared/chat').Connection | null}
                   chatLoginRequired={!!chatSummary[a.id]?.loginRequired}
                 />

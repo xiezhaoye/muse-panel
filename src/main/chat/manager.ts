@@ -63,9 +63,6 @@ interface Entry {
   /** 身份绑定确认状态 */
   identityStatus?: 'pending' | 'confirmed' | 'mismatch'
   identityPending?: { userId: string; conversationId: string; displayName?: string }
-  /** 服务端未读数（来自 chat.unread_count） */
-  serverUnread?: number
-  serverUnreadSeenAt?: number
   /** 当前选中的会话（'main' 或旁聊 session_id） */
   conversationId: string
   /** 会话列表（主聊天 + 旁聊） */
@@ -238,8 +235,6 @@ export class ChatManager {
       ...(s.binding.userId ? { identity: s.binding.userId } : {}),
       ...(entry.identityStatus ? { identityStatus: entry.identityStatus } : {}),
       ...(entry.identityPending ? { identityPending: { ...entry.identityPending } } : {}),
-      ...(entry.serverUnread != null ? { serverUnread: entry.serverUnread } : {}),
-      ...(entry.serverUnreadSeenAt != null ? { serverUnreadSeenAt: entry.serverUnreadSeenAt } : {}),
       ...(entry.sessions ? { sessions: entry.sessions.map((x) => ({ ...x })) } : {}),
       connection: s.connection,
       syncing: !!s.sync,
@@ -388,14 +383,6 @@ export class ChatManager {
       s.apply(e)
       entry.error = null
       this.log(entry.accountId, 'sync', Date.now() - t0)
-      // 服务端未读（只读，主会话）；失败不影响历史同步
-      if (entry.transport.unreadCount && (s.binding.conversationId ?? 'main') === 'main') {
-        try {
-          const u = await entry.transport.unreadCount(s.binding)
-          entry.serverUnread = u.unreadCount
-          if (u.seenAtMs != null) entry.serverUnreadSeenAt = u.seenAtMs
-        } catch {}
-      }
       this.publishEvent(entry, e)
       this.maybePause(entry)
     } catch (err) {
@@ -671,8 +658,6 @@ export class ChatManager {
       entry.older = []
       entry.hasMoreHistory = true
       entry.error = null
-      entry.serverUnread = undefined
-      entry.serverUnreadSeenAt = undefined
       try {
         entry.transport.releaseAccount?.(entry.accountId)
       } catch {}
@@ -879,8 +864,6 @@ export class ChatManager {
     entry.older = []
     entry.hasMoreHistory = true
     entry.error = null
-    entry.serverUnread = undefined
-    entry.serverUnreadSeenAt = undefined
     entry.conversationId = target
     try {
       entry.transport.releaseAccount?.(entry.accountId)
@@ -940,7 +923,6 @@ export class ChatManager {
       try {
         const r = await entry.transport.markSeen(s.binding)
         if (r.ok) {
-          entry.serverUnread = 0
           const conv = s.binding.conversationId
           if (entry.sessions) {
             entry.sessions = entry.sessions.map((x) =>
@@ -952,24 +934,6 @@ export class ChatManager {
       } catch (err) {
         this.log(accountId, 'mark-seen-error')
         void err
-      }
-      return this.build(accountId, entry)
-    })
-  }
-
-  /** 刷新服务端未读数（只读 chat.unread_count） */
-  refreshUnread(accountId: string): Promise<ChatSnapshot> {
-    const entry = this.entries.get(accountId)
-    if (!entry || !entry.session) return Promise.resolve(this.snapshot(accountId))
-    return this.enqueue(entry, async () => {
-      const s = entry.session
-      if (s && entry.transport.unreadCount) {
-        try {
-          const u = await entry.transport.unreadCount(s.binding)
-          entry.serverUnread = u.unreadCount
-          if (u.seenAtMs != null) entry.serverUnreadSeenAt = u.seenAtMs
-          this.publishNow(entry)
-        } catch {}
       }
       return this.build(accountId, entry)
     })

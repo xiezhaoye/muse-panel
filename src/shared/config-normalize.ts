@@ -45,8 +45,8 @@ export function normalizeConfig(raw: Partial<AppConfig>): AppConfig {
     a.usage = { ...emptyUsage(), ...(a.usage ?? {}) }
     a.remark ??= ''
     a.manualUsage ??= ''
-    // 固定为轻量聊天视图：旧配置的网页模式统一迁移为 chat
-    a.viewMode = 'chat'
+    // 展示方式：轻量聊天（默认）或列内嵌 Web 网页；非法/缺省值回退 chat
+    a.viewMode = a.viewMode === 'web' ? 'web' : 'chat'
   }
   // 给还没有颜色的组分配颜色（优先用未被占用的）
   for (const t of cfg.tabs) {

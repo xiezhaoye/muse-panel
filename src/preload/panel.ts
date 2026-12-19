@@ -58,7 +58,6 @@ const api = {
     verify: (id: string, sendId: string): Promise<ChatSnapshot> => ipcRenderer.invoke('chat:verify', id, sendId),
     confirmIdentity: (id: string): Promise<ChatSnapshot> => ipcRenderer.invoke('chat:confirmIdentity', id),
     markSeen: (id: string): Promise<ChatSnapshot> => ipcRenderer.invoke('chat:markSeen', id),
-    refreshUnread: (id: string): Promise<ChatSnapshot> => ipcRenderer.invoke('chat:refreshUnread', id),
     reportLatency: (ms: number): Promise<boolean> => ipcRenderer.invoke('chat:reportLatency', ms),
     sessions: (id: string): Promise<ChatSnapshot> => ipcRenderer.invoke('chat:sessions', id),
     switchSession: (

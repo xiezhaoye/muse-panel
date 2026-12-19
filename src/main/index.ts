@@ -553,7 +553,6 @@ function registerIpc(): void {
   ipcMain.handle('chat:confirmIdentity', (e, id) => chatApi(e).confirmIdentity(knownAccount(id)))
   ipcMain.handle('chat:retry', (e, id) => chatApi(e).retry(knownAccount(id)))
   ipcMain.handle('chat:markSeen', (e, id) => chatApi(e).markSeen(knownAccount(id)))
-  ipcMain.handle('chat:refreshUnread', (e, id) => chatApi(e).refreshUnread(knownAccount(id)))
   ipcMain.handle('chat:reportLatency', (_e, ms) => { chat?.recordDisplayLatency(Number(ms) || 0); return true })
   ipcMain.handle('chat:sessions', (e, id) => chatApi(e).listSessions(knownAccount(id)))
   ipcMain.handle('chat:switchSession', (e, id, conversationId) =>

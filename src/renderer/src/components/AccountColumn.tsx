@@ -12,8 +12,11 @@ import {
 } from '../../../shared/types'
 import { registry, WebviewEl } from '../webviewRegistry'
 import { effectiveViewMode, type Connection } from '../../../shared/chat'
+import { chatStore } from '../chatStore'
+import { hasAccountDraft } from '../chatDraft'
 import { ChatColumn } from './ChatColumn'
-import { IconClock, IconGear, IconGrip, IconMoon, IconPencil, IconRefresh, IconTrash, IconWork } from './icons'
+import { SessionSwitcher } from './SessionSwitcher'
+import { IconClock, IconGear, IconGlobe, IconGrip, IconMoon, IconPencil, IconRefresh, IconTrash, IconWork } from './icons'
 
 interface Props {
   /** 页面被卸载前留下的截图，重新加载时先顶上，避免白屏 */
@@ -34,8 +37,6 @@ interface Props {
   usageState: 'queued' | 'running' | undefined
   usageFlash: UsageFlash | null
   onRefreshUsage: () => void
-  /** 聊天列可见时上报已看到的最新消息（用于分组未读） */
-  onChatSeen?: (accountId: string, messageId: string) => void
   /** 轻量聊天连接状态（用于名称右侧在线/离线圆点） */
   chatConnection?: Connection | null
   /** 当前未登录/登录失效时才显示「登录 Muse 账号」 */
@@ -52,6 +53,8 @@ function WeeklyUsage(p: {
   flash: UsageFlash | null
   onRefresh: () => void
   intervalMin: number
+  /** 永久有效 Token 剩余（显示在额度行最右边） */
+  extra: string | null
 }): React.JSX.Element {
   // 每 30 秒刷新一次「多久前」，用于「3 小时前更新」这类提示和数据陈旧判断
   const [now, setNow] = useState(() => Date.now())
@@ -74,16 +77,30 @@ function WeeklyUsage(p: {
     .filter(Boolean)
     .join('，')
   const busy = !!p.state
+  const status =
+    p.state === 'running' ? (
+      <span className="reset">刷新中…</span>
+    ) : p.state === 'queued' ? (
+      <span className="reset">排队中…</span>
+    ) : p.flash ? (
+      <span className={`reset flash ${p.flash.kind}`}>{p.flash.text}</span>
+    ) : stale ? (
+      <span className="reset stale" title={tip}>{`${ago ?? ''}更新`}</span>
+    ) : reset ? (
+      <span className="reset" title={tip}>{reset}</span>
+    ) : null
   return (
     <div className="weekly" title={tip}>
       <div className="weekly-line">
         {used != null ? (
-          <span>
+          <span className="weekly-used">
             每周额度：<b>{used}%</b>已用
           </span>
         ) : (
-          <span className="muted">{u.error ? `额度：${u.error}` : '额度：点右侧按钮刷新'}</span>
+          <span className="muted weekly-used">{u.error ? `额度：${u.error}` : '额度：点右侧按钮刷新'}</span>
         )}
+        {status && <span className="weekly-sep">｜</span>}
+        {status}
         <button
           className={`icon urefresh ${p.state === 'running' ? 'spinning' : ''}`}
           title={busy ? '已在刷新队列中' : '刷新额度'}
@@ -92,16 +109,10 @@ function WeeklyUsage(p: {
         >
           <IconRefresh size={15} />
         </button>
-        {p.state === 'running' ? (
-          <span className="reset">刷新中…</span>
-        ) : p.state === 'queued' ? (
-          <span className="reset">排队中…</span>
-        ) : p.flash ? (
-          <span className={`reset flash ${p.flash.kind}`}>{p.flash.text}</span>
-        ) : stale ? (
-          <span className="reset stale" title={tip}>{`${ago ?? ''}更新`}</span>
-        ) : (
-          reset && <span className="reset" title={tip}>{reset}</span>
+        {p.extra && (
+          <span className="weekly-extra" title="永久有效 Token 剩余">
+            {p.extra}
+          </span>
         )}
       </div>
       {used != null && (
@@ -144,8 +155,86 @@ export function AccountColumn(p: Props): React.JSX.Element {
     }
   }, [menuOpen])
   const [editing, setEditing] = useState(false)
+  const [renameOpen, setRenameOpen] = useState(false)
+  const [renameValue, setRenameValue] = useState('')
   // 改过名字（不再是默认的「账号N」）就用大字号显示，一眼认出是哪个号
   const named = !/^账号\d+$/.test(a.name)
+  const isWeb = a.viewMode === 'web'
+
+  const openRename = (): void => {
+    setMenuOpen(false)
+    setRenameValue(a.name)
+    setRenameOpen(true)
+  }
+  const saveRename = (): void => {
+    const v = renameValue.trim()
+    if (v && v !== a.name) p.onChange((x) => (x.name = v))
+    setRenameOpen(false)
+  }
+  useEffect(() => {
+    if (!renameOpen) return
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') setRenameOpen(false)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [renameOpen])
+
+  // 轻量 → Web：未确认发送直接拦住；有草稿/待审批先确认
+  const switchToWeb = (): void => {
+    setMenuOpen(false)
+    if (isWeb) return
+    if (a.sleeping) {
+      p.onChange((x) => (x.viewMode = 'web'))
+      return
+    }
+    const snap = chatStore.getSnapshot(a.id)
+    if (snap?.available) {
+      const unconfirmed = [...(snap.sends ?? []), ...(snap.local ?? [])].some(
+        (s) => s.phase === 'observed' || s.phase === 'submitted' || s.phase === 'unknown'
+      )
+      if (unconfirmed) {
+        void window.panel.confirm(
+          '这一列有未确认的发送，切到 Web 网页会断开当前聊天连接。\n请先等待结果或核对发送状态后再切换。'
+        )
+        return
+      }
+      const draft = hasAccountDraft(a.id)
+      const approval =
+        (snap.active ?? []).some((w) => w.kind === 'approval') || Object.values(snap.turns).includes('等待审批')
+      if (draft || approval) {
+        const reasons = [draft ? '有未发送草稿' : '', approval ? '正在等待审批' : ''].filter(Boolean).join('、')
+        void window.panel
+          .confirm(`这一列${reasons}。\n切到 Web 网页后轻量聊天会断开（草稿仍保留，切回后恢复）。仍要切换？`)
+          .then((ok) => {
+            if (ok) p.onChange((x) => (x.viewMode = 'web'))
+          })
+        return
+      }
+    }
+    p.onChange((x) => (x.viewMode = 'web'))
+  }
+
+  // Web → 轻量：网页里有进行中/未提交内容先确认
+  const switchToChat = async (): Promise<void> => {
+    setMenuOpen(false)
+    if (!isWeb) return
+    if (a.sleeping) {
+      p.onChange((x) => (x.viewMode = 'chat'))
+      return
+    }
+    if (p.mounted) {
+      const fresh = registry.isReady(a.id) ? await registry.probe(a.id) : null
+      const st = fresh ?? registry.get(a.id)?.status ?? null
+      if (st && (st.busy || st.draft || st.uploading)) {
+        const ok = await window.panel.confirm(
+          'Web 网页里还有未发送草稿、上传或正在生成的回复。\n切到轻量聊天会关闭该网页，未提交的内容会丢失。仍要切换？'
+        )
+        if (!ok) return
+      }
+    }
+    p.onChange((x) => (x.viewMode = 'chat'))
+  }
   const sortable = useSortable({ id: a.id, disabled: !p.visible })
   const rulesRef = useRef(p.rules)
   useEffect(() => {
@@ -238,7 +327,8 @@ export function AccountColumn(p: Props): React.JSX.Element {
     ? { order: p.order, transform: CSS.Translate.toString(sortable.transform), transition: sortable.transition }
     : {}
 
-  const extra = a.usage.extraText ? a.usage.extraText.replace(/个(词元|口令)$/, ' $1') : null
+  const extraRaw = a.usage.extraText ? a.usage.extraText.replace(/个?(词元|口令)$/, '').replace(/\s+/g, '') : ''
+  const extra = extraRaw ? `${extraRaw}永久Token` : null
 
   const confirmSleep = async (): Promise<void> => {
     setMenuOpen(false)
@@ -283,16 +373,7 @@ export function AccountColumn(p: Props): React.JSX.Element {
                 {a.name}
               </span>
             )}
-            {!editing && (
-              <button className="icon edit" title="编辑名称" onClick={() => setEditing(true)}>
-                <IconPencil size={17} />
-              </button>
-            )}
-            {!editing && extra && (
-              <span className="extra" title="不过期额度剩余">
-                {extra}
-              </span>
-            )}
+            {!editing && chatMode && !a.sleeping && <SessionSwitcher accountId={a.id} />}
             {!editing && chatMode && !a.sleeping && (
               <span
                 className={`conn-dot ${p.chatConnection === 'online' ? 'online' : 'offline'}`}
@@ -313,6 +394,7 @@ export function AccountColumn(p: Props): React.JSX.Element {
           flash={p.usageFlash}
           onRefresh={p.onRefreshUsage}
           intervalMin={p.rules.usage.intervalMin}
+          extra={extra}
         />
         {s?.lastActivity && (
           <div className="row4">
@@ -352,6 +434,11 @@ export function AccountColumn(p: Props): React.JSX.Element {
                 <span className="mi-note">当前未登录，打开独立登录窗口</span>
               </button>
             )}
+            <button className="menu-item" onClick={openRename}>
+              <span className="mi-icon"><IconPencil size={17} /></span>
+              <span className="mi-main">改名</span>
+              <span className="mi-note">修改这一列的名称</span>
+            </button>
             <div className="menu-field" title="重置日期从 Muse 使用情况自动获取，不需要手动填写">
               <span className="mi-icon"><IconClock size={17} /></span>
               <span className="mi-main">重置日期</span>
@@ -373,6 +460,17 @@ export function AccountColumn(p: Props): React.JSX.Element {
                 }}
               />
             </label>
+            <div className="menu-sep" />
+            <button className={`menu-item ${!isWeb ? 'checked' : ''}`} onClick={() => void switchToChat()}>
+              <span className="mi-icon"><IconWork size={17} /></span>
+              <span className="mi-main">轻量聊天</span>
+              <span className="mi-note">原生聊天列，不加载网页</span>
+            </button>
+            <button className={`menu-item ${isWeb ? 'checked' : ''}`} onClick={switchToWeb}>
+              <span className="mi-icon"><IconGlobe size={17} /></span>
+              <span className="mi-main">Web 网页</span>
+              <span className="mi-note">这一列内嵌真实账号页面</span>
+            </button>
             <div className="menu-sep" />
             <button
               className={`menu-item ${!a.sleeping ? 'checked' : ''}`}
@@ -405,13 +503,41 @@ export function AccountColumn(p: Props): React.JSX.Element {
           </div>
         )}
       </header>
+      {renameOpen && (
+        <div
+          className="rename-backdrop"
+          onPointerDown={(e) => {
+            if (e.target === e.currentTarget) setRenameOpen(false)
+          }}
+        >
+          <div className="rename-popover" role="dialog" aria-label="修改名称">
+            <div className="rename-title">修改名称</div>
+            <input
+              className="rename-input"
+              autoFocus
+              value={renameValue}
+              spellCheck={false}
+              onFocus={(e) => e.target.select()}
+              onChange={(e) => setRenameValue(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') saveRename()
+                if (e.key === 'Escape') setRenameOpen(false)
+              }}
+            />
+            <div className="rename-actions">
+              <button className="rename-btn" onClick={() => setRenameOpen(false)}>
+                取消
+              </button>
+              <button className="rename-btn primary" disabled={!renameValue.trim()} onClick={saveRename}>
+                确定
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       {chatMode ? (
         // 始终保留 ChatColumn 外壳与滚动容器，隐藏/视口外时内部消息、Markdown、图片、灯箱不渲染
-        <ChatColumn
-          account={a}
-          visible={p.visible && p.onscreen}
-          onSeen={p.onChatSeen ? (mid) => p.onChatSeen!(a.id, mid) : undefined}
-        />
+        <ChatColumn account={a} visible={p.visible && p.onscreen} />
       ) : (
         <div className="webview-holder" ref={holder}>
           {p.mounted && p.onscreen && p.snapshot && !loaded && <img className="snapshot" src={p.snapshot} alt="" />}

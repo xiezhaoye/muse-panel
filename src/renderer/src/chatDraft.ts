@@ -29,6 +29,14 @@ function save(): void {
   }
 }
 
+export function hasAccountDraft(accountId: string): boolean {
+  load()
+  if ((drafts.get(accountId) ?? '').trim()) return true
+  const prefix = `${accountId}::`
+  for (const [k, v] of drafts) if (k.startsWith(prefix) && v.trim()) return true
+  return false
+}
+
 export function getDraft(accountId: string): string {
   load()
   return drafts.get(accountId) ?? ''

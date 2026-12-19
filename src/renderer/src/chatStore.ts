@@ -12,7 +12,6 @@ export interface AccountChatSummary {
   approval: boolean
   approvalWorks: string[]
   busy: boolean
-  serverUnread?: number
   /** 消息 ID/角色摘要（用于已读锚点计算；正文变化不影响摘要）。 */
   messageKeys: string
   messages: Array<{ messageId: string; role: string }>
@@ -47,7 +46,6 @@ function summaryOf(id: string, s: ChatSnapshot): AccountChatSummary {
     approval,
     approvalWorks,
     busy,
-    ...(typeof s.serverUnread === 'number' ? { serverUnread: s.serverUnread } : {}),
     messageKeys: messages.map((m) => `${m.messageId}:${m.role}`).join('|'),
     messages
   }
@@ -63,7 +61,6 @@ function sameSummary(a: AccountChatSummary | undefined, b: AccountChatSummary): 
     a.approval === b.approval &&
     a.approvalWorks.join(',') === b.approvalWorks.join(',') &&
     a.busy === b.busy &&
-    a.serverUnread === b.serverUnread &&
     a.messageKeys === b.messageKeys
   )
 }

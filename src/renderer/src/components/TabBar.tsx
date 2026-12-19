@@ -9,7 +9,7 @@ interface Props {
   tabs: Tab[]
   activeId: string | null
   busyCount: Record<string, number>
-  chatAlerts?: Record<string, { approval: number; unread: number; busy: number }>
+  chatAlerts?: Record<string, { approval: number; busy: number }>
   onSelect: (id: string) => void
   onRename: (id: string, name: string) => void
   onAdd: () => void
@@ -25,7 +25,7 @@ function TabItem(p: {
   color: string
   active: boolean
   busy: number
-  alerts?: { approval: number; unread: number; busy: number }
+  alerts?: { approval: number; busy: number }
   editing: boolean
   onSelect: () => void
   onContext: (e: React.MouseEvent) => void
@@ -68,11 +68,6 @@ function TabItem(p: {
           <span className="tab-count">
             {p.busy > 0 && <i className="dot busy" />}
             {(p.alerts?.approval ?? 0) > 0 && <i className="dot approval" title="等待审批" />}
-            {(p.alerts?.unread ?? 0) > 0 && (
-              <span className="tab-unread" title={`${p.alerts!.unread} 条未读新消息`}>
-                {p.alerts!.unread > 99 ? '99+' : p.alerts!.unread} 未读
-              </span>
-            )}
             <span className="tab-acc-count" title={`本组 ${p.tab.accountIds.length} 个账号`}>
               {p.tab.accountIds.length}
             </span>

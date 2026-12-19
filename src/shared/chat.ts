@@ -21,13 +21,13 @@ export interface LightChatRules {
 
 export const DEFAULT_LIGHT_CHAT: LightChatRules = { enabled: true, channel: 'lightweight' }
 
-/** 账号实际生效的展示方式：固定为轻量聊天（休眠仍不连接）；旧的网页聊天模式已移除。 */
+/** 账号实际生效的展示方式：轻量聊天（默认）或列内嵌 Web 网页；休眠时不连接聊天。 */
 export function effectiveViewMode(
   a: { viewMode?: string; sleeping?: boolean } | null | undefined,
   _lightChat?: Partial<LightChatRules> | null
 ): ViewMode {
   if (!a || a.sleeping) return 'web'
-  return 'chat'
+  return a.viewMode === 'web' ? 'web' : 'chat'
 }
 
 export interface ChatSessionInfo {
@@ -187,10 +187,6 @@ export interface ChatSnapshot {
   identityStatus?: 'pending' | 'confirmed' | 'mismatch'
   /** 待用户核对确认的身份（首次绑定或身份变化时的当前实际身份） */
   identityPending?: { userId: string; conversationId: string; displayName?: string }
-  /** 服务端未读数（chat.unread_count 返回；null/未定义表示尚未取得） */
-  serverUnread?: number
-  /** 服务端已读时间戳（seen_at_ms，仅用于界面对账） */
-  serverUnreadSeenAt?: number
   /** 会话列表（主聊天 + 旁聊；来自 sessions.list，当前通道不支持时省略） */
   sessions?: ChatSessionInfo[]
   connection?: Connection

@@ -23,7 +23,7 @@ export interface Account {
   manualUsage: string // 手填兜底
   resetDate?: string // 手填的重置日期 "YYYY-MM-DD"
   resetTime?: string // 手填的重置时刻 "HH:MM"（页面上抓不到时间，只抓得到日期）
-  viewMode?: 'web' | 'chat' // 缺省/未设为 web；chat 需同时开启 rules.lightChat.enabled
+  viewMode?: 'web' | 'chat' // 展示方式：轻量聊天（缺省）或列内嵌 Web 网页
 }
 
 export interface Tab {
