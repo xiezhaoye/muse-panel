@@ -8,7 +8,7 @@
 // 注意：函数体里只用原生 API，不要用对象展开/外部工具函数 —— 它会被 toString() 序列化。
 // 必须跑在**页面主世界**：React 挂在 DOM 上的 __reactFiber$ 在隔离世界里看不到。
 
-import type { Rules, Usage } from './types'
+import { compactTokenCount, type Rules, type Usage } from './types'
 
 export interface UsageStructured {
   /** 每周额度已用 % */
@@ -316,7 +316,7 @@ export function parseUsageSubscriptionAction(text: string): { structured: UsageS
     const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined)
     const clean = (v: unknown): string => (typeof v === 'string' ? v.replace(/\u00a0/g, ' ').trim() : '')
     const pct = (t: string): number | undefined => {
-      const m = t.match(/已使用\s*(\d+(?:\.\d+)?)\s*%/)
+      const m = t.match(/已使用\s*(\d+(?:\.\d+)?)\s*%/) ?? t.match(/(\d+(?:\.\d+)?)%\s*used/i)
       return m ? Number(m[1]) : undefined
     }
     const usageRowValueLabel = clean(s.usageRowValueLabel)
@@ -324,15 +324,36 @@ export function parseUsageSubscriptionAction(text: string): { structured: UsageS
     const statusSubtitle = clean(s.statusSubtitle)
     const weeklyPercent = num(usage.percentUsed) ?? pct(usageRowValueLabel)
     const extraPercent = pct(topupRowValueLabel)
-    const extraMatch = topupRowValueLabel.match(/剩余\s*([^）)]+)/)
-    const resetMatch = statusSubtitle.match(/重置时[间間][：:]\s*(.+)$/)
+    const extraBalance = num(s.topupBalance)
+    const extraTotal = num(s.topupTotal)
+    // 额外额度剩余：优先 balance×25（两语言一致、与中文页面同款整数亿）；否则解析中/英文文案
+    let extraText = ''
+    if (extraBalance != null && extraBalance >= 0 && (extraBalance > 0 || (extraTotal ?? 0) > 0)) {
+      const compact = compactTokenCount(extraBalance * 25)
+      if (compact) extraText = `${compact}个词元`
+    }
+    if (!extraText) {
+      const zh = topupRowValueLabel.match(/剩余\s*([^）)]+)/)
+      if (zh) extraText = zh[1].trim()
+      else {
+        const en = topupRowValueLabel.match(/\(([^)]+)\)/)
+        const mm = en ? en[1].match(/(\d+(?:\.\d+)?)\s*([KMB])?\b/i) : null
+        if (mm) {
+          const mult = mm[2]?.toUpperCase() === 'B' ? 1e9 : mm[2]?.toUpperCase() === 'M' ? 1e6 : mm[2]?.toUpperCase() === 'K' ? 1e3 : 1
+          const compact = compactTokenCount(Number(mm[1]) * mult)
+          if (compact) extraText = `${compact}个词元`
+        }
+      }
+    }
+    const resetMatch =
+      statusSubtitle.match(/重置时[间間][：:]\s*(.+)$/) ?? statusSubtitle.match(/resets?\s+(?:on\s+|at\s+)?(.+)$/i)
     const structured: UsageStructured = {
       ...(weeklyPercent != null ? { weeklyPercent } : {}),
       ...(extraPercent != null ? { extraPercent } : {}),
       ...(resetMatch ? { resetText: resetMatch[1].trim() } : {}),
-      ...(extraMatch ? { extraText: extraMatch[1].trim() } : {}),
-      ...(num(s.topupBalance) != null ? { extraBalance: num(s.topupBalance) } : {}),
-      ...(num(s.topupTotal) != null ? { extraTotal: num(s.topupTotal) } : {})
+      ...(extraText ? { extraText } : {}),
+      ...(extraBalance != null ? { extraBalance } : {}),
+      ...(extraTotal != null ? { extraTotal } : {})
     }
     if (structured.weeklyPercent == null && structured.extraText == null && structured.resetText == null) continue
     const raw = [

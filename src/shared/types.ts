@@ -286,6 +286,14 @@ export function defaultConfig(): AppConfig {
   }
 }
 
+/** 词元数量 → 简洁整数单位（页面额度文案同款）：21000000000 → 「210亿」 */
+export function compactTokenCount(n: number | null | undefined): string | null {
+  if (n == null || !Number.isFinite(n) || n <= 0) return null
+  if (n >= 1e8) return `${Math.round(n / 1e8)}亿`
+  if (n >= 1e4) return `${Math.round(n / 1e4)}万`
+  return String(Math.round(n))
+}
+
 /** 词元数量 → 紧凑写法：1240000000 → 「12.4 亿」，307000000 → 「3.07 亿」 */
 export function formatTokens(n: number | null | undefined): string | null {
   if (n == null || !Number.isFinite(n)) return null

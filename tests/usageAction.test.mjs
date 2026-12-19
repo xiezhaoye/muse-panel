@@ -29,7 +29,7 @@ test('解析 Server Action flight：周额度/额外额度/重置日期/余额',
     weeklyPercent: 7,
     extraPercent: 12,
     resetText: '12月25日',
-    extraText: '210 亿个词元',
+    extraText: '210亿个词元',
     extraBalance: 840000000,
     extraTotal: 840000000
   })
@@ -53,4 +53,24 @@ test('缺 percentUsed 时从文案兜底解析百分比', () => {
   assert.equal(parsed.structured.extraPercent, 5)
   assert.equal(parsed.structured.resetText, '12月24日')
   assert.equal(parsed.structured.extraText, '10 亿个词元')
+})
+
+test('英文版响应：解析 used % / tokens left / resets on，并用 balance 兜底额外额度', () => {
+  const text = '0:{"subscription":{' + JSON.stringify({
+    usage: { percentUsed: 4, resetsAt: 1798232130 },
+    statusSubtitle: 'Weekly limit resets on Dec 25',
+    usageRowLabel: 'Free plan',
+    usageRowValueLabel: '4% used',
+    topupBalance: 1229093608,
+    topupTotal: 1240000000,
+    topupRowLabel: 'Additional tokens',
+    topupRowValueLabel: '1% used (30B tokens left)'
+  }) + '}}'
+  const parsed = parseUsageSubscriptionAction(text)
+  assert.ok(parsed)
+  assert.equal(parsed.structured.weeklyPercent, 4)
+  assert.equal(parsed.structured.extraPercent, 1)
+  assert.equal(parsed.structured.resetText, 'Dec 25')
+  assert.equal(parsed.structured.extraText, '307亿个词元')
+  assert.equal(parsed.structured.extraBalance, 1229093608)
 })

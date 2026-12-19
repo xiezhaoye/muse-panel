@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useSortable } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
 import {
+  compactTokenCount,
   nextResetDateISO,
   relativeTime,
   resetExactLabel,
@@ -328,8 +329,13 @@ export function AccountColumn(p: Props): React.JSX.Element {
     ? { order: p.order, transform: CSS.Translate.toString(sortable.transform), transition: sortable.transition }
     : {}
 
-  const extraRaw = a.usage.extraText ? a.usage.extraText.replace(/个?(词元|口令)$/, '').replace(/\s+/g, '') : ''
-  const extra = extraRaw || null
+  const extraTextRaw = a.usage.extraText ? a.usage.extraText.replace(/个?(词元|口令)$/, '').replace(/\s+/g, '') : ''
+  // 兼容旧缓存/英文文案缺失：extraText 为空时用 extraBalance（剩余计数 ×25≈词元数）兜底
+  const extraBalanceNum =
+    typeof a.usage.extraBalance === 'number' && Number.isFinite(a.usage.extraBalance) && a.usage.extraBalance > 0
+      ? compactTokenCount(a.usage.extraBalance * 25)
+      : null
+  const extra = extraTextRaw || extraBalanceNum || null
 
   const confirmSleep = async (): Promise<void> => {
     setMenuOpen(false)
