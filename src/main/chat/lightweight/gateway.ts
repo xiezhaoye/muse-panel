@@ -81,6 +81,8 @@ export class GatewayClient {
   private channels = new Map<number, Channel>()
   private assemblies = new Map<string, { total: number; parts: Array<Uint8Array | undefined>; count: number }>()
   private recvChain: Promise<void> = Promise.resolve()
+  // Noise 发送串行化：AES-GCM nonce 按发送顺序递增，多个 HTTP-over-Noise 请求并发时必须排队加密/发送
+  private sendChain: Promise<void> = Promise.resolve()
   private closed = false
   private closeNotified = false
   onClose: (() => void) | null = null
@@ -367,16 +369,27 @@ export class GatewayClient {
     }
   }
 
-  private async sendPayload(streamId: number, appReq: Uint8Array): Promise<void> {
-    if (!this.ws || this.closed || !this.sendCipher) throw new Error('GATEWAY_NOT_CONNECTED')
-    const svc = encodeServiceRequest(streamId, appReq)
-    const chunkId = BigInt(crypto.getRandomValues(new Uint32Array(2))[0]) * 4294967296n + BigInt(crypto.getRandomValues(new Uint32Array(1))[0]) + 1n
-    const frames = encodeNoiseChunkFrames(chunkId, svc)
-    for (const f of frames) {
-      const enc = await this.sendCipher.encrypt(new Uint8Array(0), f)
-      if (!this.ws || this.ws.readyState !== WebSocket.OPEN) throw new Error('GATEWAY_CLOSED')
-      this.ws.send(enc)
-    }
+  private enqueueSend(task: () => Promise<void>): Promise<void> {
+    const run = this.sendChain.then(task, task)
+    this.sendChain = run.then(
+      () => undefined,
+      () => undefined
+    )
+    return run
+  }
+
+  private sendPayload(streamId: number, appReq: Uint8Array): Promise<void> {
+    return this.enqueueSend(async () => {
+      if (!this.ws || this.closed || !this.sendCipher) throw new Error('GATEWAY_NOT_CONNECTED')
+      const svc = encodeServiceRequest(streamId, appReq)
+      const chunkId = BigInt(crypto.getRandomValues(new Uint32Array(2))[0]) * 4294967296n + BigInt(crypto.getRandomValues(new Uint32Array(1))[0]) + 1n
+      const frames = encodeNoiseChunkFrames(chunkId, svc)
+      for (const f of frames) {
+        const enc = await this.sendCipher.encrypt(new Uint8Array(0), f)
+        if (!this.ws || this.ws.readyState !== WebSocket.OPEN) throw new Error('GATEWAY_CLOSED')
+        this.ws.send(enc)
+      }
+    })
   }
 
   private makeChannel(
@@ -473,13 +486,15 @@ export class GatewayClient {
 
   private async sendServicePayload(svc: Uint8Array): Promise<void> {
     try {
-      if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.sendCipher) return
-      const chunkId =
-        BigInt(crypto.getRandomValues(new Uint32Array(2))[0]) * 4294967296n + BigInt(crypto.getRandomValues(new Uint32Array(1))[0]) + 1n
-      for (const f of encodeNoiseChunkFrames(chunkId, svc)) {
-        const enc = await this.sendCipher.encrypt(new Uint8Array(0), f)
-        if (this.ws && this.ws.readyState === WebSocket.OPEN) this.ws.send(enc)
-      }
+      await this.enqueueSend(async () => {
+        if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.sendCipher) return
+        const chunkId =
+          BigInt(crypto.getRandomValues(new Uint32Array(2))[0]) * 4294967296n + BigInt(crypto.getRandomValues(new Uint32Array(1))[0]) + 1n
+        for (const f of encodeNoiseChunkFrames(chunkId, svc)) {
+          const enc = await this.sendCipher.encrypt(new Uint8Array(0), f)
+          if (this.ws && this.ws.readyState === WebSocket.OPEN) this.ws.send(enc)
+        }
+      })
     } catch {}
   }
 
