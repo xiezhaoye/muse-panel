@@ -144,7 +144,8 @@ app.whenReady().then(async () => {
   assert.ok(weeklyLine.includes('每周额度：0%已用'), `额度行应显示每周额度，实际：${weeklyLine}`)
   assert.ok(weeklyLine.includes('｜'), '每周额度与重置之间有分隔符')
   assert.ok(weeklyLine.includes('12月24日') && weeklyLine.includes('重置'), '额度行应显示重置日期')
-  assert.ok(weeklyLine.includes('270亿永久Token'), '最右应显示永久 Token')
+  assert.ok(weeklyLine.includes('270亿') && !weeklyLine.includes('永久Token'), '最右只显示 270亿（不带后缀）')
+  assert.equal(await run(`(() => { const box = (${a2Col})?.querySelector('.titlebox'); const kids = box ? Array.from(box.children) : []; const dot = kids.findIndex(k => k.classList.contains('conn-dot')); const title = kids.findIndex(k => k.classList.contains('title')); return dot >= 0 && title > dot })()`), true, '在线小圆点应在名称前面')
   const order = await run(`(() => {
     const line = (${a2Col})?.querySelector('.weekly-line')
     if (!line) return null

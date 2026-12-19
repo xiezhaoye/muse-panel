@@ -328,7 +328,7 @@ export function AccountColumn(p: Props): React.JSX.Element {
     : {}
 
   const extraRaw = a.usage.extraText ? a.usage.extraText.replace(/个?(词元|口令)$/, '').replace(/\s+/g, '') : ''
-  const extra = extraRaw ? `${extraRaw}永久Token` : null
+  const extra = extraRaw || null
 
   const confirmSleep = async (): Promise<void> => {
     setMenuOpen(false)
@@ -352,6 +352,13 @@ export function AccountColumn(p: Props): React.JSX.Element {
             <IconGrip size={18} />
           </span>
           <div className="titlebox">
+            {chatMode && !a.sleeping && (
+              <span
+                className={`conn-dot ${p.chatConnection === 'online' ? 'online' : 'offline'}`}
+                title={p.chatConnection === 'online' ? '在线' : '不在线'}
+                aria-label={p.chatConnection === 'online' ? '在线' : '不在线'}
+              />
+            )}
             {editing ? (
               <input
                 className={`title-input ${named ? 'named' : ''}`}
@@ -374,13 +381,6 @@ export function AccountColumn(p: Props): React.JSX.Element {
               </span>
             )}
             {!editing && chatMode && !a.sleeping && <SessionSwitcher accountId={a.id} />}
-            {!editing && chatMode && !a.sleeping && (
-              <span
-                className={`conn-dot ${p.chatConnection === 'online' ? 'online' : 'offline'}`}
-                title={p.chatConnection === 'online' ? '在线' : '不在线'}
-                aria-label={p.chatConnection === 'online' ? '在线' : '不在线'}
-              />
-            )}
           </div>
           <div className="tools">
             <button className={`icon gear ${menuOpen ? 'on' : ''}`} title="设置" onClick={() => setMenuOpen((v) => !v)}>
