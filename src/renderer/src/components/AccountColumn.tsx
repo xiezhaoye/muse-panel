@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useSortable } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
 import {
+  nextResetDateISO,
   relativeTime,
   resetExactLabel,
   resetLabel,
@@ -442,7 +443,7 @@ export function AccountColumn(p: Props): React.JSX.Element {
             <div className="menu-field" title="重置日期从 Muse 使用情况自动获取，不需要手动填写">
               <span className="mi-icon"><IconClock size={17} /></span>
               <span className="mi-main">重置日期</span>
-              <span className="menu-value">{a.resetDate || a.usage.resetText || '自动获取'}</span>
+              <span className="menu-value">{nextResetDateISO(a.resetDate, a.resetTime) || a.usage.resetText || '自动获取'}</span>
             </div>
             <label className="menu-field" title="配合重置日期倒推显示；若未设日期则与抓取到的日期拼接">
               <span className="mi-icon"><IconClock size={17} /></span>

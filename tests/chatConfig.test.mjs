@@ -3,7 +3,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { normalizeConfig } from '../src/shared/config-normalize.ts'
 import { DEFAULT_LIGHT_CHAT, effectiveViewMode } from '../src/shared/chat.ts'
-import { resetLabel } from '../src/shared/types.ts'
+import { nextResetDateISO, resetLabel } from '../src/shared/types.ts'
 
 const legacy = {
   version: 1,
@@ -111,6 +111,14 @@ test('试验通道取值校验与旧 simulate 字段迁移', () => {
   assert.equal(c.rules.lightChat.enabled, true)
 })
 
+
+test('重置日期显示滚动后的实际日期（菜单用）', () => {
+  const now = new Date(2026, 11, 19, 21, 0, 0).getTime()
+  assert.equal(nextResetDateISO('2026-12-18', '13:07', now), '2026-12-25')
+  assert.equal(nextResetDateISO('2026-12-02', '13:53', now), '2026-12-23')
+  assert.equal(nextResetDateISO('2026-12-20', '05:42', now), '2026-12-20')
+  assert.equal(nextResetDateISO(undefined, '05:42', now), null)
+})
 
 test('重置日期文案：明天统一显示「明天 HH:mm 重置」', () => {
   const now = new Date(2026, 11, 17, 22, 0, 0).getTime()

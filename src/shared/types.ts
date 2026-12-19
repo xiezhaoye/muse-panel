@@ -250,6 +250,13 @@ export function resetLabel(
   return tm ? `${resetText}${Number(tm[1])}点${tm[2]}分重置` : `${resetText}重置`
 }
 
+/** 菜单里展示的「重置日期」：按锚点 + 重置时间滚动到下一次实际重置日期（YYYY-MM-DD） */
+export function nextResetDateISO(resetDate?: string, resetTime?: string, now = Date.now()): string | null {
+  if (!resetDate) return null
+  const target = nextWeeklyReset(resetDate, resetTime, now)
+  return target ? isoDate(target) : null
+}
+
 export function resetExactLabel(resetText: string | null, resetTime?: string, resetDate?: string, now = Date.now()): string | null {
   if (resetDate) {
     const target = nextWeeklyReset(resetDate, resetTime, now)

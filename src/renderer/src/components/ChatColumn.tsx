@@ -632,6 +632,9 @@ export function ChatColumn({ account, visible }: Props): React.JSX.Element {
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const followRef = useRef(true)
   const scrollTopRef = useRef(0)
+  const autoScrollUntilRef = useRef(0)
+  const pinUntilRef = useRef(0)
+  const pinRafRef = useRef<number | null>(null)
   const olderVisibleRef = useRef(40)
   const viewKeyRef = useRef('')
   const initializedViewRef = useRef(false)
@@ -695,6 +698,36 @@ export function ChatColumn({ account, visible }: Props): React.JSX.Element {
   const activeDraftKey = activeConversationId === 'main' ? account.id : `${account.id}::${activeConversationId}`
   const viewKey = `${account.id}::${activeConversationId}`
 
+  // 程序化滚动（滚到底部）：记录短暂窗口，避免内容增长/布局变化触发的 scroll 事件误判为用户上翻
+  const pinBottom = useCallback((el?: HTMLDivElement | null): void => {
+    const node = el ?? listRef.current
+    if (!node) return
+    autoScrollUntilRef.current = performance.now() + 250
+    node.scrollTop = node.scrollHeight
+    scrollTopRef.current = node.scrollTop
+  }, [])
+
+  // 切组/首次显示后连续若干帧钉在底部（等消息渲染、历史同步、布局稳定），用户上翻立即停止
+  const startPinLoop = useCallback(
+    (durationMs: number): void => {
+      pinUntilRef.current = Math.max(pinUntilRef.current, performance.now() + durationMs)
+      if (pinRafRef.current != null) return
+      const tick = (): void => {
+        pinRafRef.current = null
+        if (!followRef.current) {
+          pinUntilRef.current = 0
+          return
+        }
+        pinBottom()
+        if (performance.now() < pinUntilRef.current) {
+          pinRafRef.current = requestAnimationFrame(tick)
+        }
+      }
+      pinRafRef.current = requestAnimationFrame(tick)
+    },
+    [pinBottom]
+  )
+
   // 隐藏列卸载渲染树后恢复滚动位置/跟随状态/已渲染旧历史数量（按账号+会话隔离）
   const saveViewState = useCallback((key = viewKeyRef.current): void => {
     if (!key) return
@@ -757,10 +790,9 @@ export function ChatColumn({ account, visible }: Props): React.JSX.Element {
     setDraftState(getDraft(activeDraftKey))
   }, [activeDraftKey])
 
-  // 隐藏/水平视口外：保存滚动位置并清掉临时菜单；恢复可见时还原锚点与未读
+  // 隐藏/水平视口外：清掉临时菜单；恢复可见（切组/首次打开/滚回视口）时一律回到底部并跟随
   useEffect(() => {
     if (wasVisibleRef.current && !visible) {
-      saveViewState()
       if (previewImage) setPreviewImage(null)
       if (ctxMenu) setCtxMenu(null)
     }
@@ -770,20 +802,16 @@ export function ChatColumn({ account, visible }: Props): React.JSX.Element {
     }
     if (!wasVisibleRef.current) {
       wasVisibleRef.current = true
-      const saved = chatViewStates.get(viewKeyRef.current)
-      if (saved) {
-        const raf = requestAnimationFrame(() => {
-          const el = listRef.current
-          if (!el) return
-          if (saved.follow) el.scrollTop = el.scrollHeight
-          else el.scrollTop = Math.max(0, Math.min(saved.scrollTop, el.scrollHeight - el.clientHeight))
-        })
-        prevCount.current = (snap?.messages.length ?? 0) + (snap?.subtasks.length ?? 0) + (snap?.local.length ?? 0)
-        prevOlder.current = snap?.older.length ?? 0
-        return () => cancelAnimationFrame(raf)
-      }
+      followRef.current = true
+      setFollow(true)
+      scrollTopRef.current = 0
+      initializedViewRef.current = false
+      prevCount.current = (snap?.messages.length ?? 0) + (snap?.subtasks.length ?? 0) + (snap?.local.length ?? 0)
+      prevOlder.current = snap?.older.length ?? 0
+      autoScrollUntilRef.current = performance.now() + 1200
+      startPinLoop(1200)
     }
-  }, [visible, snap, previewImage, ctxMenu, saveViewState])
+  }, [visible, snap, previewImage, ctxMenu, startPinLoop])
 
   // 新快照：底部时才跟随输出（合并到动画帧，配合去掉 smooth 滚动），上翻时只累计新消息数
   useEffect(() => {
@@ -797,13 +825,18 @@ export function ChatColumn({ account, visible }: Props): React.JSX.Element {
     lastMessageIdRef.current = snap.messages.at(-1)?.messageId ?? lastMessageIdRef.current
     if (isFirst) {
       initializedViewRef.current = true
-      const raf = requestAnimationFrame(() => {
-        const el = listRef.current
-        if (!el) return
-        if (followRef.current) el.scrollTop = el.scrollHeight
-        else el.scrollTop = Math.max(0, Math.min(scrollTopRef.current, el.scrollHeight - el.clientHeight))
-      })
-      return () => cancelAnimationFrame(raf)
+      if (followRef.current) {
+        pinBottom()
+        startPinLoop(300)
+      } else {
+        const raf = requestAnimationFrame(() => {
+          const el = listRef.current
+          if (!el) return
+          el.scrollTop = Math.max(0, Math.min(scrollTopRef.current, el.scrollHeight - el.clientHeight))
+        })
+        return () => cancelAnimationFrame(raf)
+      }
+      return
     }
     if (prepended) return // 向上翻页自己保持位置，不当作新消息跟随
     if (followRef.current) {
@@ -811,18 +844,21 @@ export function ChatColumn({ account, visible }: Props): React.JSX.Element {
         followRaf.current = requestAnimationFrame(() => {
           followRaf.current = null
           if (!visible || !followRef.current) return
-          const el = listRef.current
-          if (el) el.scrollTop = el.scrollHeight
+          pinBottom()
         })
       }
     }
-  }, [snap, visible])
+  }, [snap, visible, pinBottom, startPinLoop])
 
   useEffect(
     () => () => {
       if (followRaf.current != null) {
         cancelAnimationFrame(followRaf.current)
         followRaf.current = null
+      }
+      if (pinRafRef.current != null) {
+        cancelAnimationFrame(pinRafRef.current)
+        pinRafRef.current = null
       }
     },
     []
@@ -1033,18 +1069,46 @@ export function ChatColumn({ account, visible }: Props): React.JSX.Element {
     if (!el || !visible) return
     scrollTopRef.current = el.scrollTop
     const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 40
-    followRef.current = atBottom
-    setFollow(atBottom)
+    if (atBottom) {
+      if (!followRef.current) {
+        followRef.current = true
+        setFollow(true)
+      }
+      return
+    }
+    // 程序化滚动/内容增长/布局变化触发的滚动事件：保持跟随，重新钉到底部
+    if (followRef.current && (performance.now() < autoScrollUntilRef.current || performance.now() < pinUntilRef.current)) {
+      if (followRaf.current == null) {
+        followRaf.current = requestAnimationFrame(() => {
+          followRaf.current = null
+          if (visible && followRef.current) pinBottom()
+        })
+      }
+      return
+    }
+    if (followRef.current) {
+      followRef.current = false
+      setFollow(false)
+    }
     saveViewState()
+  }
+
+  // 用户滚轮上翻：立即停止跟随，避免与自动钉底互相拉扯
+  const onListWheel = (e: React.WheelEvent): void => {
+    if (e.deltaY < 0 && followRef.current) {
+      followRef.current = false
+      pinUntilRef.current = 0
+      autoScrollUntilRef.current = 0
+      setFollow(false)
+    }
   }
 
   const scrollToBottom = (): void => {
     const el = listRef.current
     if (!el) return
-    el.scrollTop = el.scrollHeight
-    scrollTopRef.current = el.scrollTop
     followRef.current = true
     setFollow(true)
+    pinBottom(el)
     saveViewState()
   }
 
@@ -1300,7 +1364,7 @@ export function ChatColumn({ account, visible }: Props): React.JSX.Element {
               </button>
             </div>
           )}
-          <div className="chat-list" ref={listRef} onScroll={onScroll}>
+          <div className="chat-list" ref={listRef} onScroll={onScroll} onWheel={onListWheel}>
             {visible && (
               <>
             {hiddenOlderCount > 0 && (

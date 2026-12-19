@@ -98,6 +98,19 @@ app.whenReady().then(async () => {
   assert.ok(!/本轮回复结束|同步历史|在线/.test(a0), '聊天列不应显示在线/本轮回复结束/同步历史')
   for (const acc of ['a1', 'a3']) assert.doesNotMatch(await chatText(acc), /第一行|模拟演练回复/)
 
+  // 2b) 长对话自动跟随底部：发送后保持底部；切组返回后也自动回到底部，不出现「回到底部」按钮
+  const longText = Array.from({ length: 60 }, (_, i) => `第 ${i} 行滚动测试`).join('\n')
+  await setText('a0', longText)
+  await run("document.querySelector('.chat-col[data-account=\"a0\"] .chat-send').click()")
+  const bottomInfo = () => run(`(() => { const col = document.querySelector('.chat-col[data-account="a0"]'); const l = col?.querySelector('.chat-list'); const b = col?.querySelector('.chat-unread'); return l ? { diff: Math.round(l.scrollHeight - l.clientHeight - l.scrollTop), btn: !!b } : null })()`)
+  let bi = await waitFor(async () => { const x = await bottomInfo(); return x && x.diff <= 2 ? x : null }, 6000, '长消息发送后保持在底部')
+  assert.equal(bi.btn, false, '在底部时不显示回到底部按钮')
+  await run("document.querySelectorAll('.tab')[1].click()")
+  await wait(300)
+  await run("document.querySelectorAll('.tab')[0].click()")
+  bi = await waitFor(async () => { const x = await bottomInfo(); return x && x.diff <= 2 ? x : null }, 6000, '切组返回后自动回到底部')
+  assert.equal(bi.btn, false, '切组返回后仍在底部且无回到底部按钮')
+
   // 3) 草稿切组不丢，切组始终没有网页
   await setText('a1', '草稿留住我')
   await wait(150)
@@ -134,6 +147,7 @@ app.whenReady().then(async () => {
   assert.equal(await run("!!document.querySelector('.titlebox .extra')"), false, '标题行不再放永久 Token 胶囊')
   assert.equal(await run("!!document.querySelector('.column .menu input[type=date]')"), false, '重置日期应为显示栏而非输入框')
   assert.equal(await run("!!document.querySelector('.column .menu .menu-value')"), true, '重置日期显示栏存在')
+  assert.ok((await run("document.querySelector('.column .menu .menu-value')?.textContent || ''")).includes('12月24日'), '无锚点时重置日期显示页面文案')
   const menuWidth = await run("document.querySelector('.column .menu').getBoundingClientRect().width")
   assert.ok(menuWidth >= 280, `单列菜单应加宽，实际 ${menuWidth}`)
   await run("document.querySelector('.column .gear.on').click()")
