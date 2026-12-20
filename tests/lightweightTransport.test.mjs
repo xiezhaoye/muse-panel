@@ -1232,6 +1232,44 @@ test('切到 Web/休眠只暂停：保留身份基线与缓存，重新可见无
   transport.dispose()
 })
 
+test('身份核对容错：临时 5xx/429 重试后恢复；持续临时错误归 IDENTITY_UNAVAILABLE；200 缺 viewer 重试后归 IDENTITY_UNKNOWN', async () => {
+  const make = (responses) => {
+    let calls = 0
+    const transport = new LightweightChatTransport({
+      fetchFactory: () => async (path) => {
+        if (path === '/api/auth/check') {
+          const r = responses[Math.min(calls++, responses.length - 1)]
+          return r
+        }
+        throw new Error('UNEXPECTED_PATH:' + path)
+      },
+      createGateway: () => ({
+        onClose: null,
+        async connect() { throw new Error('STOP_AFTER_IDENTITY') },
+        close() {}
+      }),
+      log: () => {}
+    })
+    return { transport, calls: () => calls }
+  }
+  // 503 一次后恢复：身份通过，继续走到网关（被测试桩停止）
+  const t1 = make([{ status: 503, json: null }, { status: 200, json: { viewer_id: 'owner-bob' } }])
+  await assert.rejects(() => t1.transport.bind('bob'), /STOP_AFTER_IDENTITY/)
+  assert.equal(t1.calls(), 2)
+  // 持续 429：重试 3 次后归为可重试的 IDENTITY_UNAVAILABLE，不归 IDENTITY_UNKNOWN
+  const t2 = make(Array.from({ length: 3 }, () => ({ status: 429, json: null })))
+  await assert.rejects(() => t2.transport.bind('bob'), /IDENTITY_UNAVAILABLE/)
+  assert.equal(t2.calls(), 3)
+  // 200 但没有 viewer_id：重试 3 次后才是 IDENTITY_UNKNOWN
+  const t3 = make(Array.from({ length: 3 }, () => ({ status: 200, json: { ok: true, outcome: 'UNKNOWN' } })))
+  await assert.rejects(() => t3.transport.bind('bob'), /IDENTITY_UNKNOWN/)
+  assert.equal(t3.calls(), 3)
+  // 200 缺 viewer 一次后恢复
+  const t4 = make([{ status: 200, json: { ok: true } }, { status: 200, json: { viewer_id: 'owner-ok' } }])
+  await assert.rejects(() => t4.transport.bind('bob'), /STOP_AFTER_IDENTITY/)
+  assert.equal(t4.calls(), 2)
+})
+
 test('协议风险：RV challenge 明确报错且不反复重试', async () => {
   let connects = 0
   const transport = new LightweightChatTransport({

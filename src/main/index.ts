@@ -12,6 +12,7 @@ import {
   webContents
 } from 'electron'
 import { basename, extname, join } from 'node:path'
+import { appendFileSync, mkdirSync } from 'node:fs'
 import { stat, writeFile } from 'node:fs/promises'
 import {
   configPath,
@@ -705,14 +706,28 @@ function startApp(): void {
     app.on('session-created', (ses) => ses.setSpellCheckerEnabled(false))
     const cfg = loadConfig()
     // 轻量聊天只走轻量通道：真实轻量（主进程直连私有网关）或本机模拟演练；完整网页不再作为聊天通道
+    const writeChatDiag = (kind: string, extra?: Record<string, unknown>): void => {
+      try {
+        const dir = app.getPath('logs')
+        mkdirSync(dir, { recursive: true })
+        appendFileSync(join(dir, 'lightweight.log'), `${JSON.stringify({ at: new Date().toISOString(), kind, ...(extra ?? {}) })}\n`, { mode: 0o600 })
+      } catch {}
+    }
     const simulatedTransport = new SimulatedChatTransport()
-    const lightweightTransport = new LightweightChatTransport()
+    const lightweightTransport = new LightweightChatTransport({
+      log: (kind, extra) => {
+        if (/identity|login|challenge|connect-failed|reconnect-failed|ws-close|ws-error|blocked/.test(kind)) writeChatDiag(kind, extra)
+      }
+    })
     chat = new ChatManager({
       channel: () => getConfig().rules.lightChat.channel,
       createTransport: (ch) => (ch === 'simulated' ? simulatedTransport : lightweightTransport),
       onSnapshot: (accountId, snapshot) => send('chat:snapshot', accountId, snapshot),
       identityStore: createFileIdentityStore(join(app.getPath('userData'), 'lightweight-identities.json')),
-      requireIdentityConfirm: true
+      requireIdentityConfirm: true,
+      log: (line) => {
+        if (/identity|login|sync-error|sessions-error/.test(line.kind)) writeChatDiag(`chat:${line.kind}`, { accountId: line.accountId })
+      }
     })
     buildMenu()
     registerIpc()

@@ -283,26 +283,52 @@ export class LightweightChatTransport implements ChatTransport {
       return { userId, conversationId: str(id.conversationId) ?? 'main' }
     }
     const fetchJson = this.fetchFor(accountId)
-    let res: { status: number; json: unknown } | null = null
     let lastErr: unknown = null
-    for (let attempt = 0; attempt < 2; attempt++) {
+    let missingViewer = false
+    const TRANSIENT_HTTP = new Set([408, 425, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524])
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (attempt > 0) await new Promise((r) => setTimeout(r, attempt === 1 ? 200 : 500))
+      let res: { status: number; json: unknown } | null = null
       try {
         res = await fetchJson('/api/auth/check', { method: 'POST' })
-        lastErr = null
-        break
       } catch (e) {
         lastErr = e
-        if (attempt === 0) await new Promise((r) => setTimeout(r, 250))
+        this.log(accountId, 'identity-fetch-error', {
+          attempt,
+          err: (e instanceof Error ? e.message : String(e)).slice(0, 120)
+        })
+        continue
       }
+      if (res.status === 401 || res.status === 403) throw new Error('LOGIN_REQUIRED')
+      if (res.status < 200 || res.status >= 300) {
+        const transient = TRANSIENT_HTTP.has(res.status)
+        this.log(accountId, 'identity-http-error', { attempt, status: res.status, transient })
+        if (transient) {
+          lastErr = new Error(`HTTP_${res.status}`)
+          continue
+        }
+        // 其它非 2xx 也不当作身份变化（避免一次偶发 HTTP 状态清空会话），归类为暂不可用
+        throw new Error(`IDENTITY_UNAVAILABLE:HTTP_${res.status}`)
+      }
+      const j = obj(res.json) ?? {}
+      const nested = obj(j.identity)
+      const userId = str(j.viewer_id) ?? str(j.viewerId) ?? str(nested?.userId) ?? str(nested?.user_id)
+      if (userId) return { userId, conversationId: 'main' }
+      missingViewer = true
+      lastErr = new Error('MISSING_VIEWER')
+      this.log(accountId, 'identity-missing-viewer', {
+        attempt,
+        status: res.status,
+        keys: Object.keys(j).slice(0, 12),
+        ok: typeof j.ok === 'boolean' ? j.ok : undefined,
+        outcome: str(j.outcome),
+        type: str(j.type),
+        reason: str(j.reason)
+      })
     }
-    if (!res) throw new Error(`IDENTITY_UNAVAILABLE:${lastErr instanceof Error ? lastErr.message : String(lastErr)}`)
-    if (res.status === 401 || res.status === 403) throw new Error('LOGIN_REQUIRED')
-    if (res.status < 200 || res.status >= 300) throw new Error(`IDENTITY_HTTP_${res.status}`)
-    const j = obj(res.json) ?? {}
-    const nested = obj(j.identity)
-    const userId = str(j.viewer_id) ?? str(j.viewerId) ?? str(nested?.userId) ?? str(nested?.user_id)
-    if (!userId) throw new Error('IDENTITY_UNKNOWN')
-    return { userId, conversationId: 'main' }
+    const lastMsg = lastErr instanceof Error ? lastErr.message : String(lastErr)
+    if (missingViewer && lastMsg === 'MISSING_VIEWER') throw new Error('IDENTITY_UNKNOWN')
+    throw new Error(`IDENTITY_UNAVAILABLE:${lastMsg}`)
   }
 
   private async checkIdentity(st: State): Promise<{ ok: true } | { ok: false; code: string }> {
