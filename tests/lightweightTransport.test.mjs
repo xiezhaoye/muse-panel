@@ -1232,6 +1232,43 @@ test('切到 Web/休眠只暂停：保留身份基线与缓存，重新可见无
   transport.dispose()
 })
 
+test('从 Web 切回轻量：旧锚点不在最新窗口时自动补读整窗，不停留在暂停前旧记录', async () => {
+  const { hub, transport, manager } = setup()
+  const oldEv = historyEvent('message.user', 'u-old', '暂停前旧消息', 1)
+  const fresh = Array.from({ length: 35 }, (_, i) =>
+    historyEvent('message.user', `u-new-${i + 1}`, `重置后新消息${i + 1}`, 100 + i)
+  )
+  let phase = 'old'
+  hub.setHistoryHandler('bob', async (init) => {
+    const u = new URL('http://mock' + init.path)
+    const limit = Number(u.searchParams.get('limit') ?? '30') || 30
+    const events = phase === 'old' ? [oldEv] : fresh
+    return httpJson({
+      ok: true,
+      result: { channel: 'main', session_id: 'sess-main', transcript_revision: 1, chat_events: events.slice(-limit) }
+    })
+  })
+  await manager.setVisible('bob', true)
+  await waitFor(() => manager.snapshot('bob').messages.some((m) => m.messageId === 'u-old'))
+  // 切到 Web：轻量会话暂停但保留缓存 checkpoint
+  await manager.setVisible('bob', false)
+  await wait(20)
+  // 期间聊天被重置/超过最新一页，旧锚点不在最新 30 条内
+  phase = 'fresh'
+  const before = hub.historyRequests.length
+  await manager.setVisible('bob', true)
+  await waitFor(() => manager.snapshot('bob').messages.some((m) => m.messageId === 'u-new-35'))
+  const snap = manager.snapshot('bob')
+  assert.equal(snap.available, true)
+  assert.equal(snap.syncing, false)
+  assert.ok(!snap.messages.some((m) => m.messageId === 'u-old'), '旧缓存记录应被整窗替换')
+  assert.equal(snap.messages.length, 30)
+  assert.equal(snap.messages.at(-1).messageId, 'u-new-35')
+  assert.ok(hub.historyRequests.length - before >= 2, '旧锚点失效后应自动发起无锚点整窗读取')
+  manager.dispose()
+  transport.dispose()
+})
+
 test('身份核对容错：临时 5xx/429 重试后恢复；持续临时错误归 IDENTITY_UNAVAILABLE；200 缺 viewer 重试后归 IDENTITY_UNKNOWN', async () => {
   const make = (responses) => {
     let calls = 0

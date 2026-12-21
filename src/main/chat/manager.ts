@@ -384,18 +384,24 @@ export class ChatManager {
     if (!s) return
     const t0 = Date.now()
     try {
-      const query: HistoryQuery = s.historyQuery()
-      const history = await entry.transport.readHistory(s.binding, query)
-      // 无锚点的整窗核对后，之前向上翻的旧页可能与新窗口脱节，丢弃旧页
-      if (query.anchor == null) {
-        entry.older = []
-        entry.hasMoreHistory = true
+      // 暂停（切 Web）/恢复时带旧锚点增量核对；若最新窗口已不含旧锚点（例如聊天被重置或
+      // 期间新增超过一页），reconcile 会只把 sync 标为 full 并返回。此时必须自动补一次
+      // 无锚点整窗读取，否则切回轻量会一直停留在暂停前的旧记录。
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const query: HistoryQuery = s.historyQuery()
+        const history = await entry.transport.readHistory(s.binding, query)
+        // 无锚点的整窗核对后，之前向上翻的旧页可能与新窗口脱节，丢弃旧页
+        if (query.anchor == null) {
+          entry.older = []
+          entry.hasMoreHistory = true
+        }
+        const e = this.localEvent(entry, { event: 'history.synced', history })
+        s.apply(e)
+        entry.error = null
+        this.log(entry.accountId, 'sync', Date.now() - t0)
+        this.publishEvent(entry, e)
+        if (query.anchor == null || s.historyQuery().anchor != null) break
       }
-      const e = this.localEvent(entry, { event: 'history.synced', history })
-      s.apply(e)
-      entry.error = null
-      this.log(entry.accountId, 'sync', Date.now() - t0)
-      this.publishEvent(entry, e)
       this.maybePause(entry)
     } catch (err) {
       entry.error = `历史同步失败：${errText(err)}`
