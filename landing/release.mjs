@@ -129,6 +129,7 @@ if (!skipGithub) {
   const githubNotes = [
     `Muse Panel ${version}`,
     "",
+    ...(releaseNotes ? [releaseNotes, ""] : []),
     "## 首次打开 / First launch",
     "",
     "安装包未经 Apple 公证。首次打开时在 Finder 里右键 →「打开」，或到「系统设置 → 隐私与安全性」点「仍要打开」；也可以在终端执行：",
